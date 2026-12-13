@@ -1,0 +1,19 @@
+{
+   "schemaVersion": 1,
+   "badge": {
+      "applicability": "required",
+      "reason": "Public open-source Product repository; OpenSSF Best Practices enrollment is pending initial repository publication on git.kof22.com and mirror sync to GitHub.",
+      "projectUrl": null,
+      "evidence": "docs/security/best-practices.md"
+   },
+   "fuzzing": {
+      "applicability": "required",
+      "reason": "EmberProtocolCodec and its payload decoders parse untrusted binary BLE advertisements and GATT characteristic payloads from nearby Bluetooth devices.",
+      "targets": [
+         "tests/PerfectCup.Windows.Core.Tests/EmberProtocolFuzzTests.cs"
+      ],
+      "command": "dotnet test tests/PerfectCup.Windows.Core.Tests --no-build --filter Category=Fuzz",
+      "workflow": ".gitea/workflows/build.yaml",
+      "evidence": "docs/security/fuzzing.md"
+   }
+}

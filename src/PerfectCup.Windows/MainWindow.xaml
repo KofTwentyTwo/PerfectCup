@@ -1,0 +1,426 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+   x:Class="PerfectCup.Windows.MainWindow"
+   xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+   xmlns:controls="using:PerfectCup.Windows.Controls">
+
+   <Window.SystemBackdrop>
+      <MicaBackdrop />
+   </Window.SystemBackdrop>
+
+   <Grid x:Name="RootGrid">
+      <Grid.RowDefinitions>
+         <RowDefinition Height="Auto" />
+         <RowDefinition Height="*" />
+         <RowDefinition Height="Auto" />
+      </Grid.RowDefinitions>
+
+      <!-- Clean Fluent Header: Consistent Mug Identity, Freshness, Quick Actions, and Overflow Menu -->
+      <Border Grid.Row="0" Padding="16,10" BorderThickness="0,0,0,1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+         <Grid ColumnSpacing="10">
+            <Grid.ColumnDefinitions>
+               <ColumnDefinition Width="*" />
+               <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+               <Ellipse x:Name="ConnectionDot" Width="10" Height="10" Fill="#64748B" VerticalAlignment="Center" />
+               <StackPanel Spacing="1">
+                  <TextBlock x:Name="HeaderMugNameText" Text="PerfectCup" Style="{ThemeResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                  <TextBlock x:Name="HeaderSubtitleText" Text="Disconnected · Not synced yet" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+               </StackPanel>
+            </StackPanel>
+
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+               <Button x:Name="ManageDevicesHeaderButton" Content="Devices" Click="ManageDevices_Click" />
+               <Button x:Name="RefreshHeroButton" Content="Refresh" Click="RefreshAll_Click" />
+               <Button x:Name="MoreMenuButton" Content="Menu" AutomationProperties.Name="Application menu">
+                  <Button.Flyout>
+                     <MenuFlyout x:Name="AppOverflowFlyout">
+                        <MenuFlyoutItem x:Name="QuickControlsMenuItem" Text="Open Quick Controls Flyout" Click="QuickControls_Click" />
+                        <MenuFlyoutItem x:Name="HideToTrayMenuItem" Text="Hide to System Tray" Click="HideToTray_Click" />
+                        <MenuFlyoutSeparator />
+                        <MenuFlyoutSubItem x:Name="ThemeSubMenu" Text="Theme">
+                           <RadioMenuFlyoutItem x:Name="ThemeSystem" Text="System theme" GroupName="Theme" Tag="System" Click="Theme_Click" />
+                           <RadioMenuFlyoutItem x:Name="ThemeLight" Text="Light theme" GroupName="Theme" Tag="Light" Click="Theme_Click" />
+                           <RadioMenuFlyoutItem x:Name="ThemeDark" Text="Dark theme" GroupName="Theme" Tag="Dark" Click="Theme_Click" />
+                        </MenuFlyoutSubItem>
+                        <MenuFlyoutSubItem x:Name="PreferencesSubMenu" Text="Preferences">
+                           <ToggleMenuFlyoutItem x:Name="SplashToggle" Text="Show splash at startup" Click="Splash_Click" />
+                           <ToggleMenuFlyoutItem x:Name="UpdateCheckToggle" Text="Check for updates at startup" Click="UpdateCheck_Click" />
+                           <ToggleMenuFlyoutItem x:Name="CloseToTrayToggle" Text="Minimize to system tray on close" Click="CloseToTray_Click" />
+                           <ToggleMenuFlyoutItem x:Name="StartWithWindowsToggle" Text="Start with Windows (minimized to tray)" Click="StartWithWindows_Click" />
+                           <ToggleMenuFlyoutItem x:Name="AutoReconnectToggle" Text="Auto-reconnect to last mug" Click="AutoReconnect_Click" />
+                           <MenuFlyoutSeparator />
+                           <ToggleMenuFlyoutItem x:Name="NotifyTargetToggle" Text="Notify when target temperature reached" Click="NotifyTarget_Click" />
+                           <MenuFlyoutSubItem Text="Low battery notification">
+                              <RadioMenuFlyoutItem x:Name="LowBatteryOff" Text="Off" GroupName="LowBattery" Tag="0" Click="LowBatteryThreshold_Click" />
+                              <RadioMenuFlyoutItem x:Name="LowBattery5" Text="5%" GroupName="LowBattery" Tag="5" Click="LowBatteryThreshold_Click" />
+                              <RadioMenuFlyoutItem x:Name="LowBattery10" Text="10%" GroupName="LowBattery" Tag="10" Click="LowBatteryThreshold_Click" />
+                              <RadioMenuFlyoutItem x:Name="LowBattery15" Text="15%" GroupName="LowBattery" Tag="15" Click="LowBatteryThreshold_Click" />
+                              <RadioMenuFlyoutItem x:Name="LowBattery20" Text="20%" GroupName="LowBattery" Tag="20" Click="LowBatteryThreshold_Click" />
+                           </MenuFlyoutSubItem>
+                        </MenuFlyoutSubItem>
+                        <MenuFlyoutSeparator />
+                        <MenuFlyoutItem x:Name="CheckForUpdatesMenuItem" Text="Check for updates" Click="CheckForUpdates_Click" />
+                        <MenuFlyoutItem x:Name="ActivityLogMenuItem" Text="Activity log" Click="ActivityLog_Click" />
+                        <MenuFlyoutItem x:Name="AboutMenuItem" Text="About PerfectCup" Click="About_Click" />
+                        <MenuFlyoutSeparator />
+                        <MenuFlyoutItem x:Name="ExitMenuItem" Text="Exit" Click="Exit_Click" />
+                     </MenuFlyout>
+                  </Button.Flyout>
+               </Button>
+            </StackPanel>
+         </Grid>
+      </Border>
+
+      <!-- Top NavigationView separating Home, Devices, and Diagnostics -->
+      <NavigationView
+         x:Name="MainNavView"
+         Grid.Row="1"
+         PaneDisplayMode="Top"
+         IsBackButtonVisible="Collapsed"
+         IsSettingsVisible="False"
+         SelectionChanged="MainNavView_SelectionChanged">
+         <NavigationView.MenuItems>
+            <NavigationViewItem x:Name="NavHomeItem" Content="Home" Tag="Home" Icon="Home" IsSelected="True" />
+            <NavigationViewItem x:Name="NavDevicesItem" Content="Devices" Tag="Devices" Icon="Link" />
+            <NavigationViewItem x:Name="NavDiagnosticsItem" Content="Diagnostics" Tag="Diagnostics" Icon="Repair" />
+         </NavigationView.MenuItems>
+
+         <Grid>
+            <!-- View 1: Calm Companion Home View -->
+            <ScrollViewer x:Name="HomeView" Padding="24,16" Visibility="Visible">
+               <StackPanel Spacing="16" MaxWidth="1040" HorizontalAlignment="Stretch">
+
+                  <!-- Disconnected Onboarding Card (shown prominently only when disconnected) -->
+                  <Border
+                     x:Name="DisconnectedBannerCard"
+                     Padding="20"
+                     CornerRadius="8"
+                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                     BorderThickness="1"
+                     Visibility="Visible">
+                     <Grid ColumnSpacing="16" RowSpacing="12">
+                        <Grid.ColumnDefinitions>
+                           <ColumnDefinition Width="*" />
+                           <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Spacing="4">
+                           <TextBlock Text="Connect your Ember mug" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                           <TextBlock
+                              Text="Put your mug in pairing mode (hold the bottom button until the LED blinks blue), scan for nearby mugs, or explore with the built-in simulated Ember Mug 2."
+                              TextWrapping="Wrap"
+                              Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                           <Button x:Name="HomeScanButton" Content="Scan for Mugs" Click="HomeScan_Click" Style="{ThemeResource AccentButtonStyle}" />
+                           <Button x:Name="DemoMugButton" Content="Connect Demo Mug" Click="DemoMugButton_Click" />
+                        </StackPanel>
+                     </Grid>
+                  </Border>
+
+                  <!-- Connected Primary Workspace: Drink Temperature + Target Controls (Left) and Battery & Liquid (Right) -->
+                  <Grid ColumnSpacing="16" RowSpacing="16">
+                     <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="1.25*" />
+                        <ColumnDefinition Width="*" />
+                     </Grid.ColumnDefinitions>
+
+                     <!-- Primary Drink & Target Temperature Card -->
+                     <Border Grid.Column="0" Padding="20" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                        <StackPanel Spacing="16">
+                           <Grid>
+                              <Grid.ColumnDefinitions>
+                                 <ColumnDefinition Width="*" />
+                                 <ColumnDefinition Width="Auto" />
+                              </Grid.ColumnDefinitions>
+                              <StackPanel Grid.Column="0" Spacing="2">
+                                 <TextBlock x:Name="HomeMugTitleText" Text="No mug connected" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                 <TextBlock x:Name="ModelHeroText" Text="Connect a mug to monitor and control temperature" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                              </StackPanel>
+
+                              <!-- Mutually exclusive temperature unit toggles -->
+                              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Top">
+                                 <ToggleButton x:Name="UnitFahrenheitButton" Content="°F" Click="UnitFahrenheit_Click" AutomationProperties.Name="Fahrenheit" />
+                                 <ToggleButton x:Name="UnitCelsiusButton" Content="°C" Click="UnitCelsius_Click" AutomationProperties.Name="Celsius" />
+                              </StackPanel>
+                           </Grid>
+
+                           <!-- Current Drink Temperature + Separate Heater Status -->
+                           <Grid ColumnSpacing="20">
+                              <Grid.ColumnDefinitions>
+                                 <ColumnDefinition Width="*" />
+                                 <ColumnDefinition Width="*" />
+                              </Grid.ColumnDefinitions>
+                              <StackPanel Grid.Column="0" Spacing="2">
+                                 <TextBlock Text="DRINK TEMPERATURE" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                 <TextBlock x:Name="CurrentTempHeroText" Text="--" FontSize="40" FontWeight="Bold" />
+                                 <TextBlock x:Name="LiquidStateHeroText" Text="Disconnected" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                              </StackPanel>
+
+                              <StackPanel Grid.Column="1" Spacing="4">
+                                 <TextBlock Text="TARGET &amp; HEATER STATUS" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                 <TextBlock x:Name="TargetTempHeroText" Text="--" FontSize="28" FontWeight="SemiBold" />
+                                 <TextBlock x:Name="HeaterStatusBadgeText" Text="Status: Unknown" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                              </StackPanel>
+                           </Grid>
+
+                           <!-- Bounded Target NumberBox + Heater Command (separate from status) -->
+                           <StackPanel Orientation="Horizontal" Spacing="8">
+                              <NumberBox
+                                 x:Name="TargetTempNumberBox"
+                                 Header="Set target"
+                                 Width="150"
+                                 SpinButtonPlacementMode="Inline"
+                                 SmallChange="1"
+                                 LargeChange="5"
+                                 Minimum="120"
+                                 Maximum="145"
+                                 ValueChanged="TargetTempNumberBox_ValueChanged" />
+                              <Button x:Name="ApplyTargetButton" Content="Apply" VerticalAlignment="Bottom" Click="ApplyTarget_Click" Style="{ThemeResource AccentButtonStyle}" />
+                              <Button x:Name="HeaterOffButton" Content="Turn Heater Off" VerticalAlignment="Bottom" Click="HeaterToggle_Click" />
+                           </StackPanel>
+
+                           <!-- Temperature-Labeled Presets -->
+                           <StackPanel Spacing="6">
+                              <TextBlock Text="Presets" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                              <StackPanel x:Name="PresetsButtonRow" Orientation="Horizontal" Spacing="8" />
+                           </StackPanel>
+                        </StackPanel>
+                     </Border>
+
+                     <!-- Right Column: Separate Battery & Endurance Card + Separate Liquid Card -->
+                     <StackPanel Grid.Column="1" Spacing="16">
+                        <!-- Battery & Observed Endurance Card -->
+                        <Border Padding="20" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                           <StackPanel Spacing="10">
+                              <Grid>
+                                 <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                 </Grid.ColumnDefinitions>
+                                 <TextBlock Grid.Column="0" Text="Battery &amp; Endurance" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                 <TextBlock x:Name="BatteryCoasterText" Grid.Column="1" Text="--" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                              </Grid>
+
+                              <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                 <TextBlock x:Name="BatteryChargeText" Text="--" FontSize="24" FontWeight="SemiBold" />
+                                 <TextBlock x:Name="BatteryTemperatureText" Text="Battery temperature: --" FontSize="12" VerticalAlignment="Bottom" Margin="0,0,0,4" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                              </StackPanel>
+
+                              <ProgressBar x:Name="BatteryLevelBar" Minimum="0" Maximum="100" Value="0" AutomationProperties.Name="Battery charge percentage" />
+
+                              <TextBlock x:Name="BatteryHealthText" Text="Hardware battery health: Not reported by mug" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                              <Border Padding="10" CornerRadius="6" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                                 <StackPanel Spacing="4">
+                                    <TextBlock Text="OBSERVED HEATING ENDURANCE" FontSize="10" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock x:Name="EnduranceHeadlineText" Text="Collecting baseline (0/3 runs)" FontWeight="SemiBold" FontSize="13" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="EnduranceDetailText" Text="Complete 3 uninterrupted off-coaster heating runs to establish your personal baseline." FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="GuidedCalibrationStatusText" Text="" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+                                       <Button x:Name="StartCalibrationButton" Content="Start Guided Test" Click="StartCalibration_Click" />
+                                       <Button x:Name="CancelCalibrationButton" Content="Cancel Test" Click="CancelCalibration_Click" Visibility="Collapsed" />
+                                       <Button x:Name="ResetEnduranceButton" Content="Reset History" Click="ResetEndurance_Click" />
+                                    </StackPanel>
+                                 </StackPanel>
+                              </Border>
+                           </StackPanel>
+                        </Border>
+
+                        <!-- Separate Liquid Level Card (never conflated with Battery) -->
+                        <Border Padding="20" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                           <StackPanel Spacing="8">
+                              <TextBlock Text="Liquid Level" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                              <TextBlock x:Name="LiquidLevelHeroText" Text="--" FontSize="16" FontWeight="SemiBold" />
+                              <ProgressBar x:Name="LiquidLevelBar" Minimum="0" Maximum="100" Value="0" AutomationProperties.Name="Liquid fill level percentage" />
+                           </StackPanel>
+                        </Border>
+                     </StackPanel>
+                  </Grid>
+
+                  <!-- Collapsible P1 Expander: Session Telemetry History -->
+                  <Expander Header="Session History" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="False">
+                     <controls:MugHistoryChart x:Name="HistoryChart" />
+                  </Expander>
+
+                  <!-- Collapsible P1 Expander: Personalization (LED ColorPicker + Mug Name) -->
+                  <Expander Header="Personalization" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="False">
+                     <Grid ColumnSpacing="20" RowSpacing="12" Padding="4">
+                        <Grid.ColumnDefinitions>
+                           <ColumnDefinition Width="*" />
+                           <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0" Spacing="8">
+                           <TextBlock Text="Mug LED Color" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                           <StackPanel Orientation="Horizontal" Spacing="8">
+                              <Border x:Name="LedSwatchPreview" Width="32" Height="32" CornerRadius="6" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Background="#FFFFFF" />
+                              <Button x:Name="LedColorPickerButton" Content="Pick Color">
+                                 <Button.Flyout>
+                                    <Flyout>
+                                       <StackPanel Spacing="10">
+                                          <ColorPicker x:Name="LedColorPicker" IsAlphaEnabled="False" ColorSpectrumShape="Ring" />
+                                          <Button Content="Apply Color" Click="ApplyColorPicker_Click" Style="{ThemeResource AccentButtonStyle}" HorizontalAlignment="Right" />
+                                       </StackPanel>
+                                    </Flyout>
+                                 </Button.Flyout>
+                              </Button>
+                              <TextBox x:Name="LedHexBox" Width="105" PlaceholderText="#E05A1E" AutomationProperties.Name="LED hex color" />
+                              <Button x:Name="ApplyLedButton" Content="Apply Hex" Click="ApplyLed_Click" />
+                           </StackPanel>
+                           <StackPanel Orientation="Horizontal" Spacing="6">
+                              <Button Content="Ember" Tag="#E05A1E" Click="LedPreset_Click" />
+                              <Button Content="White" Tag="#FFFFFF" Click="LedPreset_Click" />
+                              <Button Content="Blue" Tag="#2563EB" Click="LedPreset_Click" />
+                              <Button Content="Green" Tag="#16A34A" Click="LedPreset_Click" />
+                           </StackPanel>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="1" Spacing="8">
+                           <TextBlock Text="Mug Name" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                           <StackPanel Orientation="Horizontal" Spacing="8">
+                              <TextBox x:Name="MugNameBox" Width="190" MaxLength="16" PlaceholderText="Mug name (1-16 chars)" AutomationProperties.Name="Mug name" />
+                              <Button x:Name="RenameMugButton" Content="Rename" Click="RenameMug_Click" />
+                           </StackPanel>
+                        </StackPanel>
+                     </Grid>
+                  </Expander>
+               </StackPanel>
+            </ScrollViewer>
+
+            <!-- View 2: Devices (Bluetooth Discovery, Pairing, Connection, Demo Mode) -->
+            <ScrollViewer x:Name="DevicesView" Padding="24,16" Visibility="Collapsed">
+               <StackPanel Spacing="16" MaxWidth="920" HorizontalAlignment="Stretch">
+                  <Border Padding="20" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                     <StackPanel Spacing="12">
+                        <TextBlock Text="Bluetooth Discovery &amp; Pairing" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                        <TextBlock Text="Put your Ember mug in pairing mode (hold bottom button until LED blinks blue) or select an already paired mug." TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12" />
+
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                           <Button x:Name="ScanButton" Content="Scan" Click="Scan_Click" Style="{ThemeResource AccentButtonStyle}" />
+                           <Button x:Name="StopScanButton" Content="Stop" Click="StopScan_Click" />
+                           <Button x:Name="DevicesDemoMugButton" Content="Connect Demo Mug" Click="DemoMugButton_Click" />
+                        </StackPanel>
+
+                        <ListView x:Name="DiscoveredMugsList" Height="240" SelectionChanged="DiscoveredMugsList_SelectionChanged" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="6">
+                           <ListView.ItemTemplate>
+                              <DataTemplate>
+                                 <StackPanel Padding="4,6" Spacing="2">
+                                    <TextBlock Text="{Binding DisplayLabel}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{Binding ModelInfo.DisplayName}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                 </StackPanel>
+                              </DataTemplate>
+                           </ListView.ItemTemplate>
+                        </ListView>
+
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                           <Button x:Name="PairButton" Content="Pair" Click="Pair_Click" />
+                           <Button x:Name="ConnectButton" Content="Connect" Click="Connect_Click" Style="{ThemeResource AccentButtonStyle}" />
+                           <Button x:Name="DisconnectButton" Content="Disconnect" Click="Disconnect_Click" />
+                        </StackPanel>
+                     </StackPanel>
+                  </Border>
+               </StackPanel>
+            </ScrollViewer>
+
+            <!-- View 3: Diagnostics (Full State Inspector, Maintenance, Raw GATT, Live Protocol Trace) -->
+            <ScrollViewer x:Name="DiagnosticsView" Padding="24,16" Visibility="Collapsed">
+               <StackPanel Spacing="16" MaxWidth="1040" HorizontalAlignment="Stretch">
+                  <!-- Maintenance & Diagnostics Toolbar -->
+                  <Border Padding="16" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                     <StackPanel Spacing="10">
+                        <TextBlock Text="Device Maintenance &amp; Developer Tools" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                           <Button x:Name="SyncClockButton" Content="Sync Mug Clock" Click="SyncClock_Click" />
+                           <Button x:Name="ClaimUdskButton" Content="Claim Mug (Write UDSK)" Click="ClaimUdsk_Click" />
+                           <Button x:Name="SimulateStepButton" Content="Simulate Thermal Step" Click="SimulateStep_Click" />
+                           <Button x:Name="StateCopyJsonButton" Content="Copy Debug JSON" Click="CopyDebugJson_Click" />
+                           <CheckBox x:Name="RevealSecretsCheckBox" Content="Reveal DSK / UDSK" Click="RevealSecrets_Click" VerticalAlignment="Center" />
+                        </StackPanel>
+                     </StackPanel>
+                  </Border>
+
+                  <!-- Full Device State Inspector -->
+                  <Expander Header="Full Device State Inspector" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="True">
+                     <Grid x:Name="StateDetailsGrid" ColumnSpacing="20" RowSpacing="6" Padding="4" />
+                  </Expander>
+
+                  <!-- Raw GATT Characteristics & Read/Write Tool -->
+                  <Expander Header="Raw GATT Characteristics" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="True">
+                     <StackPanel Spacing="10" Padding="4">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                           <ComboBox x:Name="RawCharacteristicCombo" Width="250" PlaceholderText="Select characteristic" />
+                           <Button x:Name="RawReadButton" Content="Read" Click="RawRead_Click" />
+                           <TextBox x:Name="RawHexBox" Width="210" FontFamily="Consolas" PlaceholderText="Hex bytes (e.g. 76 16)" />
+                           <Button x:Name="RawWriteButton" Content="Write Hex" Click="RawWrite_Click" />
+                        </StackPanel>
+
+                        <ListView x:Name="GattCharacteristicsList" MaxHeight="260" SelectionMode="None">
+                           <ListView.ItemTemplate>
+                              <DataTemplate>
+                                 <Grid Padding="4,4" ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                       <ColumnDefinition Width="170" />
+                                       <ColumnDefinition Width="260" />
+                                       <ColumnDefinition Width="100" />
+                                       <ColumnDefinition Width="150" />
+                                       <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="1" Text="{Binding CharacteristicUuid}" FontFamily="Consolas" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="2" Text="{Binding Properties}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="3" Text="{Binding HexValue}" FontFamily="Consolas" FontSize="11" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="4" Text="{Binding DecodedValue}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                 </Grid>
+                              </DataTemplate>
+                           </ListView.ItemTemplate>
+                        </ListView>
+                     </StackPanel>
+                  </Expander>
+
+                  <!-- Live Push Events & Protocol Stream -->
+                  <Expander Header="Live Push Events &amp; Protocol Trace" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="True">
+                     <StackPanel Spacing="8" Padding="4">
+                        <Button x:Name="ClearEventsButton" Content="Clear Trace" Click="ClearEvents_Click" HorizontalAlignment="Right" />
+                        <ListView x:Name="ProtocolEventsList" MaxHeight="220" SelectionMode="None">
+                           <ListView.ItemTemplate>
+                              <DataTemplate>
+                                 <Grid Padding="4,3" ColumnSpacing="10">
+                                    <Grid.ColumnDefinitions>
+                                       <ColumnDefinition Width="95" />
+                                       <ColumnDefinition Width="95" />
+                                       <ColumnDefinition Width="*" />
+                                       <ColumnDefinition Width="180" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="{Binding TimestampText}" FontFamily="Consolas" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock Grid.Column="1" Text="{Binding Kind}" FontSize="11" FontWeight="SemiBold" />
+                                    <TextBlock Grid.Column="2" Text="{Binding Summary}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="3" Text="{Binding RawHex}" FontFamily="Consolas" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                 </Grid>
+                              </DataTemplate>
+                           </ListView.ItemTemplate>
+                        </ListView>
+                     </StackPanel>
+                  </Expander>
+               </StackPanel>
+            </ScrollViewer>
+         </Grid>
+      </NavigationView>
+
+      <!-- Footer Status Bar -->
+      <Border Grid.Row="2" Padding="20,8" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+         <Grid ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+               <ColumnDefinition Width="*" />
+               <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="StatusText" Grid.Column="0" Text="Ready." Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12" TextTrimming="CharacterEllipsis" />
+            <TextBlock x:Name="LastSyncText" Grid.Column="1" Text="Not synced yet" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12" />
+         </Grid>
+      </Border>
+   </Grid>
+</Window>

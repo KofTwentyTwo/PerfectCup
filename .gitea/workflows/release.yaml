@@ -1,0 +1,38 @@
+# Gitea release pipeline for PerfectCup.Windows (all CI/CD runs exclusively on git.kof22.com).
+# Pushing a protected v* tag on main verifies signing configuration, runs all build/test/100%
+# coverage/fuzz/format gates, publishes unpackaged self-contained app + single-file CLI,
+# Authenticode-signs all 7 owned binaries via Azure Artifact Signing, packs Setup.exe,
+# per-user MSI, portable ZIP, update packages, and CLI ZIP via Velopack, verifies every final
+# signature with signtool, publishes the Gitea release with SHA256SUMS, and on stable releases
+# opens a Gitea PR updating the repository's Scoop bucket manifests (bucket/*.json).
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release:
+    runs-on: kof-windows-amd64
+    timeout-minutes: 90
+    env:
+      CI: 'true'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+      ARTIFACT_SIGNING_ENDPOINT: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+      ARTIFACT_SIGNING_ACCOUNT: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+      ARTIFACT_SIGNING_PROFILE: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+      ARTIFACT_SIGNING_SUBJECT: ${{ vars.ARTIFACT_SIGNING_SUBJECT }}
+      TOKEN: ${{ secrets.PACKAGES_TOKEN || github.token }}
+    steps:
+      - uses: builtin:checkout
+      - name: Build, sign, verify, publish Gitea release, and update Scoop bucket
+        shell: pwsh
+        run: pwsh -NoProfile -File ./.gitea/scripts/Release.ps1

@@ -1,0 +1,21 @@
+<Solution>
+  <Configurations>
+    <Platform Name="ARM64" />
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Folder Name="/src/">
+    <Project Path="src/PerfectCup.Windows/PerfectCup.Windows.csproj">
+      <Platform Solution="*|ARM64" Project="ARM64" />
+      <Platform Solution="*|x64" Project="x64" />
+      <Platform Solution="*|x86" Project="x86" />
+    </Project>
+    <Project Path="src/PerfectCup.Windows.Cli/PerfectCup.Windows.Cli.csproj" />
+    <Project Path="src/PerfectCup.Windows.Core/PerfectCup.Windows.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/PerfectCup.Windows.Cli.Tests/PerfectCup.Windows.Cli.Tests.csproj" />
+    <Project Path="tests/PerfectCup.Windows.Core.Tests/PerfectCup.Windows.Core.Tests.csproj" />
+    <Project Path="tests/PerfectCup.Windows.UiTests/PerfectCup.Windows.UiTests.csproj" />
+  </Folder>
+</Solution>

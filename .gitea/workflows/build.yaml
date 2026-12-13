@@ -1,0 +1,63 @@
+# Gitea CI for PerfectCup.Windows (all CI/CD runs exclusively on git.kof22.com).
+# Host runners trigger on push only (never untrusted fork pull_request events).
+name: build
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+
+jobs:
+  windows:
+    uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/windows.yaml@v1
+    secrets: inherit
+    with:
+      commands: |
+        dotnet restore PerfectCup.Windows.slnx -p:Platform=x64 --locked-mode
+        dotnet build PerfectCup.Windows.slnx -p:Platform=x64 -warnaserror --no-restore
+        # Build the WinUI project directly so dotnet format loads generated XAML code.
+        dotnet build src/PerfectCup.Windows/PerfectCup.Windows.csproj -p:Platform=x64 -warnaserror --no-restore
+        $env:Platform = 'x64'
+        dotnet format PerfectCup.Windows.slnx --verify-no-changes --severity warn --no-restore
+        Remove-Item Env:Platform
+        if (Test-Path TestResults) { Remove-Item TestResults -Recurse -Force }
+        dotnet test tests/PerfectCup.Windows.Core.Tests --no-build --settings coverage.runsettings --collect:"XPlat Code Coverage" --logger trx --results-directory TestResults
+        dotnet test tests/PerfectCup.Windows.Cli.Tests --no-build --settings coverage.runsettings --collect:"XPlat Code Coverage" --logger trx --results-directory TestResults
+        pwsh -NoProfile -File ./build/Assert-Coverage.ps1 -ResultsDirectory TestResults -Packages PerfectCup.Windows.Core,perfectcup-windows
+        # BLE parser fuzz suite (K22-TEST-25: 3,000 deterministic generated inputs).
+        dotnet test tests/PerfectCup.Windows.Core.Tests --no-build --filter Category=Fuzz
+        # PowerShell tooling gates with pinned modules in a job-local temp directory.
+        $modules = Join-Path ($env:RUNNER_TEMP ?? [IO.Path]::GetTempPath()) "psmodules-$env:GITHUB_RUN_ID"
+        New-Item -ItemType Directory -Force -Path $modules | Out-Null
+        Save-PSResource -Name PSScriptAnalyzer -Version 1.25.0 -Repository PSGallery -TrustRepository -Path $modules
+        Save-PSResource -Name Pester -Version 5.7.1 -Repository PSGallery -TrustRepository -Path $modules
+        Import-Module (Join-Path $modules PSScriptAnalyzer/1.25.0/PSScriptAnalyzer.psd1)
+        Import-Module (Join-Path $modules Pester/5.7.1/Pester.psd1)
+        # Negative fixtures prove neither analyzer partition can silently drop its rules.
+        $casingFixture = @(Invoke-ScriptAnalyzer -ScriptDefinition "get-content -literalpath 'fixture.txt'" -Settings ./PSScriptAnalyzerSettings.psd1 -IncludeRule PSUseCorrectCasing)
+        if ('PSUseCorrectCasing' -notin $casingFixture.RuleName) { throw 'The casing pass did not detect incorrect casing.' }
+        $remainingFixture = @(Invoke-ScriptAnalyzer -ScriptDefinition "Write-Host 'fixture'" -Settings ./PSScriptAnalyzerSettings.psd1 -ExcludeRule PSUseCorrectCasing)
+        if ('PSAvoidUsingWriteHost' -notin $remainingFixture.RuleName) { throw 'The remaining-rule pass did not detect Write-Host.' }
+        foreach ($file in Get-ChildItem -LiteralPath build, .gitea/scripts -Recurse -File | Where-Object Extension -In '.ps1', '.psm1', '.psd1') {
+          # Casing runs in its own pass: command metadata races other rules in 1.25.0 (PSScriptAnalyzer#1708).
+          $findings = @(
+            Invoke-ScriptAnalyzer -Path $file.FullName -Settings ./PSScriptAnalyzerSettings.psd1 -IncludeRule PSUseCorrectCasing
+            Invoke-ScriptAnalyzer -Path $file.FullName -Settings ./PSScriptAnalyzerSettings.psd1 -ExcludeRule PSUseCorrectCasing
+          )
+          if ($findings.Count -gt 0) { $findings | Format-Table; throw "Script analysis failed: $($file.Name)" }
+        }
+        $PSNativeCommandUseErrorActionPreference = $false
+        $pester = New-PesterConfiguration
+        $pester.Run.Path = @('build/Assert-Coverage.Tests.ps1', 'build/ReleaseSigning.Tests.ps1', 'build/Distribution.Tests.ps1')
+        $pester.Run.PassThru = $true
+        if ((Invoke-Pester -Configuration $pester).Result -ne 'Passed') { throw 'Pester tests failed' }
+
+  lint:
+    uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/lint.yaml@v1
+    with:
+      yamllint: |
+        **/*.yaml
+        **/*.yml
+      json: |
+        global.json
+        docs/security/assurance.json
