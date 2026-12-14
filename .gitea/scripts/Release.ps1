@@ -175,6 +175,8 @@ Write-Output "OK: $tag is contained in main."
 dotnet restore PerfectCup.Windows.slnx -p:Platform=x64 --locked-mode
 dotnet build PerfectCup.Windows.slnx -c Release -p:Platform=x64 "-p:Version=$version" -warnaserror --no-restore
 dotnet build src/PerfectCup.Windows/PerfectCup.Windows.csproj -c Release -p:Platform=x64 "-p:Version=$version" -warnaserror --no-restore
+# dotnet format evaluates Debug by default; generate Debug WinUI XAML code-behind so IDE0051 sees XAML event handlers.
+dotnet build src/PerfectCup.Windows/PerfectCup.Windows.csproj -c Debug -p:Platform=x64 -warnaserror --no-restore
 $env:Platform = 'x64'
 dotnet format PerfectCup.Windows.slnx --verify-no-changes --severity warn --no-restore
 Remove-Item Env:Platform
