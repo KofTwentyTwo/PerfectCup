@@ -2,27 +2,28 @@
 
 Keep your Ember mug at your favorite temperature from the Windows system tray. Pair it once, leave PerfectCup running, and bring your coffee back to your desk. PerfectCup looks for your mug even if it was out of range when you signed in.
 
-**[Download PerfectCup for Windows x64](https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/releases/download/v0.3.0/perfectcup-windows-stable-Setup.exe)** · [All releases](https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/releases) · [Report a problem](https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/issues)
+**[Download PerfectCup for Windows x64](https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/releases/download/latest/perfectcup-windows-stable-Setup.exe)** · [Latest release](https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/releases/latest) · [Screenshots](docs/screenshots/README.md) · [Report a problem](https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/issues)
 
-![PerfectCup Home with the demo mug heating to 144.5 °F, temperature presets and battery charge](docs/screenshots/home.png)
+![PerfectCup Home with the demo mug heating to 135.5 °F, drink presets and battery charge](docs/screenshots/home.png)
 
 ## Download and install
 
-PerfectCup runs on 64-bit Windows 10 (1809 or later) and Windows 11. The desktop app includes its runtime. You need Bluetooth Low Energy for a real mug. Choose **Connect Demo Mug** to try the controls without hardware.
+Run the [latest Windows setup](https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/releases/download/latest/perfectcup-windows-stable-Setup.exe), then open **PerfectCup** from Start. PerfectCup runs on 64-bit Windows 10 (1809 or later) and Windows 11. Setup includes the runtime.
 
-| Download v0.3.0 | How to use it |
+Your PC needs Bluetooth Low Energy to connect to a mug. To explore the app without a mug, choose **Connect Demo Mug**.
+
+| Other downloads | How to use them |
 | --- | --- |
-| [Windows setup (EXE)](https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/releases/download/v0.3.0/perfectcup-windows-stable-Setup.exe) | Recommended. Run the installer, then open **PerfectCup** from Start. |
-| [Windows Installer (MSI)](https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/releases/download/v0.3.0/perfectcup-windows-stable.msi) | Install for your Windows account using Windows Installer. |
-| [Portable desktop app (ZIP)](https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/releases/download/v0.3.0/perfectcup-windows-stable-Portable.zip) | Extract everything and open `PerfectCup.exe` in the top folder. |
-| [Command-line tool (ZIP)](https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/releases/download/v0.3.0/perfectcup-windows-cli-win-x64-0.3.0.zip) | Extract the executable and run `.\perfectcup-windows.exe --help` in PowerShell. |
+| [Windows Installer (MSI)](https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/releases/download/latest/perfectcup-windows-stable.msi) | Install for your Windows account using Windows Installer. |
+| [Portable desktop app (ZIP)](https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/releases/download/latest/perfectcup-windows-stable-Portable.zip) | Extract everything and open `PerfectCup.exe` in the top folder. |
+| [Command-line tool (ZIP)](https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/releases/latest) | Download the ZIP that starts with `perfectcup-windows-cli-win-x64-`, extract it and run `.\perfectcup-windows.exe --help` in PowerShell. |
 
-Release files are hosted on Gitea. The [GitHub mirror](https://github.com/KofTwentyTwo/PerfectCup.Windows) carries the source. Check **Help → Check for updates** in an installed copy.
+Find [all releases](https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/releases) on Gitea. The [GitHub mirror](https://github.com/KofTwentyTwo/PerfectCup.Windows) carries the source. Check **Help → Check for updates** in an installed copy.
 
 <details>
 <summary>Verify your download</summary>
 
-Check that Windows reports a valid signature from James Maes and compare the SHA-256 hash with [SHA256SUMS](https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/releases/download/v0.3.0/SHA256SUMS).
+Check that Windows reports a valid signature from James Maes and compare the SHA-256 hash with [SHA256SUMS](https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/releases/download/latest/SHA256SUMS).
 
 ```powershell
 Get-AuthenticodeSignature .\perfectcup-windows-stable-Setup.exe | Format-List Status, SignerCertificate, TimeStamperCertificate
@@ -37,6 +38,8 @@ Get-FileHash .\perfectcup-windows-stable-Setup.exe -Algorithm SHA256
 2. For a new mug, hold the button underneath until the light blinks blue. Open **Devices → Scan**, choose the mug, and select **Pair**.
 3. Under **Settings → Connections**, leave **Auto-connect to paired mugs** enabled. Under **Appearance and startup**, turn on **Start with Windows** to have PerfectCup ready each morning.
 4. On **Home**, choose a preset or set a temperature and press **Apply target**. PerfectCup keeps your edit while the mug refreshes.
+
+[See pairing and the Home screen](docs/screenshots/README.md#pairing) · [Compare tray controls](docs/screenshots/README.md#quick-controls) · [Explore Settings](docs/screenshots/README.md#settings)
 
 ### Quick controls
 
@@ -54,7 +57,9 @@ Enable **Settings → Connections → Keep multiple mugs connected** to monitor 
 
 Open **Settings → Notifications**. You can mute all mug notifications, toggle drink-ready alerts, or set **Low battery warning** to **Off**, **5%**, **10%**, **15%**, or **20%**.
 
-If a mug stays at 9%, choose 5% to hear about it only when it drops further. A low-battery alert is sent once per mug while off its coaster. Reconnecting or briefly setting the mug down does not reset the warning. The battery needs to rise more than two percentage points above your threshold first.
+If a mug stays at 9%, choose 5% to get a warning only when it drops further. A low-battery alert is sent once per mug while off its coaster. Reconnecting or briefly setting the mug down does not reset the warning. The battery needs to rise more than two percentage points above your threshold first.
+
+![Settings with automatic connections enabled and a 5% battery warning](docs/screenshots/notifications.png)
 
 ### Change the LED color
 
@@ -64,7 +69,7 @@ Open **Home → Personalization**. Choose a preset, use **Pick Color**, or enter
 
 ### Battery and endurance
 
-PerfectCup tracks how long your mug heats off the coaster. After three qualifying runs it can compare new sessions with your own baseline. Open **Home → Health and endurance**. **Start Guided Test** walks you through a controlled run. Ember does not report hardware battery health.
+PerfectCup tracks how long your mug heats off the coaster. After three qualifying runs it can compare new sessions with your own baseline. Open [**Home → Health and endurance**](docs/screenshots/README.md#battery-and-history). **Start Guided Test** walks you through a controlled run. Ember does not report hardware battery health.
 
 ### Supported Ember hardware
 
@@ -85,7 +90,7 @@ See the [advanced controls guide](docs/advanced-use.md) to customize the preset 
 
 ## Support and troubleshooting
 
-- **Bluetooth issues.** Open **View → Activity log** to check adapter status, scan events, pairing results, and connection errors. Ensure a Bluetooth LE radio or USB BLE adapter is enabled in **Windows Settings → Bluetooth & devices**.
+- **Bluetooth issues.** Open [**View → Activity log**](docs/screenshots/README.md#diagnostics) to check adapter status, scan events, pairing results, and connection errors. Ensure a Bluetooth LE radio or USB BLE adapter is enabled in **Windows Settings → Bluetooth & devices**.
 - **Bug reports and feature requests.** Open an issue at [git.kof22.com/KofTwentyTwo/PerfectCup.Windows/issues](https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/issues) with your app version (**Help → About PerfectCup**), Windows version, and mug model. Before sharing logs or debug JSON, remove device addresses, serial numbers, mug names, and other personal data. PerfectCup redacts DSK and UDSK automatically.
 
 ## Security
