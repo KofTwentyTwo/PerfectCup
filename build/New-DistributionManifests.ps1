@@ -30,7 +30,8 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $artifact = Get-Item -LiteralPath $ArtifactPath
-$executable = if($ArtifactKind -eq 'Cli') { "$AppId.exe" } else { $MainExe }
+# Velopack names its root execution stub after --packTitle, not the package ID.
+$executable = if($ArtifactKind -eq 'Cli') { "$AppId.exe" } else { 'PerfectCup.exe' }
 $assetName = $artifact.Name
 if($ArtifactKind -eq 'Cli' -and $assetName -cne "$AppId-cli-win-x64-$Version.zip")
 {
@@ -47,6 +48,16 @@ try
    if(@($entries | Where-Object { $_ -match '(^/|^[A-Za-z]:|(^|/)\.\.(/|$))' }).Count -gt 0)
    {
       throw 'Archive contains an unsafe path.'
+   }
+   if($ArtifactKind -eq 'Portable')
+   {
+      foreach($required in @($MainExe, 'App.xbf', 'MainWindow.xbf', 'PerfectCup.Windows.pri'))
+      {
+         if(@($entries | Where-Object { $_ -ceq "current/$required" }).Count -ne 1)
+         {
+            throw "Portable archive must contain exactly one current/$required."
+         }
+      }
    }
    if(@($entries | Where-Object { $_ -ceq $executable }).Count -ne 1)
    {

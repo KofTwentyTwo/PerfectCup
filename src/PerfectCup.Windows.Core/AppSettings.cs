@@ -31,14 +31,26 @@ public sealed class AppSettings : ShellSettings
    /// <summary>Display name of the last connected mug.</summary>
    public string LastDeviceName { get; set; } = "";
 
-   /// <summary>Whether the app should automatically reconnect to the last known mug.</summary>
+   /// <summary>Last known GATT names indexed by Bluetooth address.</summary>
+   public IDictionary<ulong, string> MugNames { get; set; } = new Dictionary<ulong, string>();
+
+   /// <summary>Whether the app should automatically connect to nearby Windows-paired mugs.</summary>
    public bool AutoReconnect { get; set; } = true;
+
+   /// <summary>Keep other paired mugs connected while controlling one at a time.</summary>
+   public bool ConnectMultipleMugs { get; set; }
 
    /// <summary>Whether closing the debug window hides it to the system tray instead of exiting.</summary>
    public bool CloseToTray { get; set; } = true;
 
    /// <summary>Whether PerfectCup starts minimized to the system tray when signing in to Windows.</summary>
    public bool StartWithWindows { get; set; }
+
+   /// <summary>Master switch for mug notifications.</summary>
+   public bool NotificationsEnabled { get; set; } = true;
+
+   /// <summary>Windows-paired addresses already warned during the current low charge.</summary>
+   public ISet<ulong> LowBatteryWarnings { get; set; } = new HashSet<ulong>();
 
    /// <summary>Whether to raise a Windows toast notification when the drink reaches target temperature.</summary>
    public bool NotifyOnTargetReached { get; set; } = true;
@@ -69,13 +81,16 @@ public sealed class AppSettings : ShellSettings
    {
       base.Sanitize();
       LastDeviceName ??= "";
+      MugNames ??= new Dictionary<ulong, string>();
+      LowBatteryWarnings ??= new HashSet<ulong>();
       PollIntervalSeconds = Math.Clamp(PollIntervalSeconds, MinPollIntervalSeconds, MaxPollIntervalSeconds);
       if(!AllowedLowBatteryThresholds.Contains(LowBatteryAlertThreshold))
       {
          LowBatteryAlertThreshold = 15;
       }
 
-      if(Presets is null || Presets.Count == 0)
+      Presets = Presets?.OfType<TemperaturePreset>().ToList() ?? [];
+      if(Presets.Count == 0)
       {
          Presets = CreateDefaultPresets();
       }

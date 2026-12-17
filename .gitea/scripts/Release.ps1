@@ -43,7 +43,7 @@ function Test-ExpectedSignature
    $signature = Get-AuthenticodeSignature -LiteralPath $FilePath
    return $signature.Status -eq 'Valid' `
       -and $null -ne $signature.TimeStamperCertificate `
-      -and $signature.SignerCertificate.Subject -like "*$ExpectedSubject*"
+      -and $signature.SignerCertificate.Subject -eq $ExpectedSubject
 }
 
 <#
@@ -102,6 +102,7 @@ function Publish-ScoopBucketPullRequest
    )
 
    $branch = "packaging/v$Version"
+   git checkout -B $branch origin/main
    $bucketDir = Join-Path $PWD 'bucket'
    New-Item -ItemType Directory -Force -Path $bucketDir | Out-Null
    Copy-Item -LiteralPath 'artifacts/distribution/bucket/perfectcup-windows.json' -Destination (Join-Path $bucketDir 'perfectcup-windows.json') -Force
@@ -109,7 +110,6 @@ function Publish-ScoopBucketPullRequest
 
    git config user.name 'KofTwentyTwo Release Bot'
    git config user.email 'release-bot@kof22.com'
-   git checkout -B $branch origin/main
    git add bucket/perfectcup-windows.json bucket/perfectcup-windows-cli.json
    $changes = @(git status --porcelain bucket/perfectcup-windows.json bucket/perfectcup-windows-cli.json)
    if($changes.Count -eq 0)
@@ -121,7 +121,15 @@ function Publish-ScoopBucketPullRequest
    git commit -s -m "build(packaging): update Scoop manifests for v$Version"
    $remoteUri = [Uri]::new("$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY.git")
    $authHeader = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$Token"))
-   git -c "http.extraHeader=Authorization: Basic $authHeader" push --force-with-lease $remoteUri.AbsoluteUri "HEAD:refs/heads/$branch"
+   $env:PC_RELEASE_AUTH = "Authorization: Basic $authHeader"
+   try
+   {
+      git --config-env=http.extraHeader=PC_RELEASE_AUTH push $remoteUri.AbsoluteUri "HEAD:refs/heads/$branch"
+   }
+   finally
+   {
+      Remove-Item Env:PC_RELEASE_AUTH
+   }
 
    $prBody = @{
       title = "build(packaging): update Scoop manifests for v$Version"
@@ -162,8 +170,13 @@ if([string]::IsNullOrWhiteSpace($env:TOKEN))
    throw 'Missing Gitea release token (PACKAGES_TOKEN or GITHUB_TOKEN).'
 }
 
+# Keep credentials out of restore, tests and tools that do not need them.
+$signingSecret = $env:AZURE_CLIENT_SECRET
+$releaseToken = $env:TOKEN
+Remove-Item Env:AZURE_CLIENT_SECRET, Env:TOKEN
+
 # Releases are cut from main only.
-git fetch --quiet origin main
+git fetch --quiet origin refs/heads/main:refs/remotes/origin/main
 if((git rev-parse --is-shallow-repository) -eq 'true')
 {
    git fetch --quiet --unshallow origin
@@ -187,7 +200,7 @@ if(Test-Path TestResults)
 }
 dotnet test tests/PerfectCup.Windows.Core.Tests -c Release --no-build --settings coverage.runsettings --collect:'XPlat Code Coverage' --results-directory TestResults
 dotnet test tests/PerfectCup.Windows.Cli.Tests -c Release --no-build --settings coverage.runsettings --collect:'XPlat Code Coverage' --results-directory TestResults
-& ./build/Assert-Coverage.ps1 -ResultsDirectory TestResults -Packages 'PerfectCup.Windows.Core', 'perfectcup-windows'
+pwsh -NoProfile -File ./build/Assert-Coverage.ps1 -ResultsDirectory TestResults -Packages 'PerfectCup.Windows.Core,perfectcup-windows'
 dotnet test tests/PerfectCup.Windows.Core.Tests -c Release --no-build --filter Category=Fuzz
 
 # Re-run PowerShell tooling gates (PSScriptAnalyzer 1.25.0 + Pester 5.7.1) for K22-CI-31 parity.
@@ -226,15 +239,25 @@ if(Test-Path publish)
    Remove-Item publish -Recurse -Force
 }
 dotnet publish src/PerfectCup.Windows/PerfectCup.Windows.csproj -c Release -p:Platform=x64 -r win-x64 --self-contained "-p:Version=$version" -p:RestoreLockedMode=true -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:PublishTrimmed=false -o publish/app
-dotnet publish src/PerfectCup.Windows.Cli/PerfectCup.Windows.Cli.csproj -c Release -r win-x64 --self-contained "-p:Version=$version" -p:RestoreLockedMode=true -p:PublishSingleFile=true -o publish/cli
+dotnet publish src/PerfectCup.Windows.Cli/PerfectCup.Windows.Cli.csproj -c Release -r win-x64 --self-contained "-p:Version=$version" -p:RestoreLockedMode=true -o publish/cli
+
+# A successful Windows App SDK publish can omit the compiled XAML. Fail before signing.
+$requiredResources = @('App.xbf', 'MainWindow.xbf', 'PerfectCup.Windows.pri')
+foreach($resource in $requiredResources)
+{
+   if(-not (Test-Path -LiteralPath (Join-Path 'publish/app' $resource) -PathType Leaf))
+   {
+      throw "Published desktop app is missing $resource."
+   }
+}
 
 # Acquire x64 SignTool + verified Microsoft.ArtifactSigning.Client dlib (EnvironmentCredential only).
-$tools = Join-Path $runnerTemp "ArtifactSigning-$env:GITHUB_RUN_ID"
+$tools = Join-Path $runnerTemp "ArtifactSigning-$env:GITHUB_RUN_ID-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Force -Path $tools | Out-Null
 $nuget = Join-Path $tools 'nuget.exe'
 Invoke-WebRequest -Uri 'https://dist.nuget.org/win-x86-commandline/v6.12.1/nuget.exe' -OutFile $nuget
 Assert-MicrosoftBinary -FilePath $nuget
-& $nuget install Microsoft.ArtifactSigning.Client -x -OutputDirectory $tools | Out-Null
+& $nuget install Microsoft.ArtifactSigning.Client -Version 1.0.151 -x -OutputDirectory $tools | Out-Null
 $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe | Where-Object FullName -Match '\\x64\\' | Sort-Object FullName -Descending | Select-Object -First 1
 $dlib = Get-ChildItem $tools -Recurse -Filter Azure.CodeSigning.Dlib.dll | Where-Object FullName -Match '\\x64\\' | Select-Object -First 1
 if(-not $signtool -or -not $dlib)
@@ -261,6 +284,11 @@ $metadata = Join-Path $tools 'metadata.json'
    )
 } | ConvertTo-Json | Set-Content -LiteralPath $metadata -Encoding utf8
 
+# Install all tools before making the signing credential available.
+$vpkTools = Join-Path $tools 'vpk'
+dotnet tool install vpk --version 1.2.161 --tool-path $vpkTools
+$env:AZURE_CLIENT_SECRET = $signingSecret
+
 # Sign strictly the 7 owned binaries; preserve third-party runtime signatures untouched.
 $ownedBinaries = @(
    'publish/app/PerfectCup.Windows.exe',
@@ -281,8 +309,6 @@ foreach($relative in $ownedBinaries)
 }
 
 # Pack signed Setup.exe, per-user MSI, Portable.zip, and update feed with pinned Velopack 1.2.161.
-$vpkTools = Join-Path $tools 'vpk'
-dotnet tool install vpk --version 1.2.161 --tool-path $vpkTools
 $vpkExe = Join-Path $vpkTools 'vpk.exe'
 $signOne = Join-Path $tools 'sign-one.ps1'
 $signTemplate = @'
@@ -300,7 +326,8 @@ $signTemplate.Replace('@@TOOL@@', $signtool.FullName).Replace('@@DLIB@@', $dlib.
 $exclude = '(?i)[\\/](?!(?:Squirrel\.exe|.*_ExecutionStub\.exe)$)[^\\/]+$'
 $env:VELOPACK_TEMP = Join-Path $tools 'k22-velopack'
 $env:VPK_MSI = 'true'
-& $vpkExe pack --runtime win-x64 --packId $appId --packVersion $version --packDir publish/app --mainExe PerfectCup.Windows.exe --channel $channel --icon src/PerfectCup.Windows/Assets/Brand/app.ico --outputDir Releases --instLocation PerUser --signTemplate "pwsh -NoProfile -NonInteractive -File `"$signOne`" `"{{file}}`"" --signExclude $exclude
+& $vpkExe pack --runtime win-x64 --packId $appId --packTitle PerfectCup --packAuthors "James Maes" --packVersion $version --packDir publish/app --mainExe PerfectCup.Windows.exe --channel $channel --icon src/PerfectCup.Windows/Assets/Brand/app.ico --outputDir Releases --instLocation PerUser --signTemplate "pwsh -NoProfile -NonInteractive -File `"$signOne`" `"{{file}}`"" --signExclude $exclude
+Remove-Item Env:AZURE_CLIENT_SECRET
 
 if(Test-Path release)
 {
@@ -321,7 +348,7 @@ $feed = Get-Content -LiteralPath "Releases/releases.$channel.json" -Raw | Conver
 $feed.Assets = @($feed.Assets | Where-Object { $_.FileName -in $names })
 $feed | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath "release/releases.$channel.json" -Encoding utf8NoBOM
 $cliZipName = "$appId-cli-win-x64-$version.zip"
-Compress-Archive -Path publish/cli/* -DestinationPath (Join-Path release $cliZipName) -Force
+Compress-Archive -LiteralPath publish/cli/perfectcup-windows.exe -DestinationPath (Join-Path release $cliZipName) -Force
 
 # Verify every shipped owned binary, Setup.exe, MSI, Update.exe, and CLI before publishing.
 $setup = Get-ChildItem -LiteralPath release -Filter '*-Setup.exe' | Select-Object -First 1
@@ -340,16 +367,57 @@ if(-not $portableZip)
 {
    throw 'Portable ZIP is missing from release output.'
 }
-Expand-Archive -LiteralPath $portableZip.FullName -DestinationPath $verifyExtract -Force
-$shippedOwned = @(Get-ChildItem -LiteralPath $verifyExtract, publish/cli -Recurse -File | Where-Object {
-      $_.Name -like 'PerfectCup*' -or $_.Name -like 'perfectcup*' -or $_.Name -like 'KofTwentyTwo.AppKit*' -or $_.Name -eq 'Update.exe'
-   })
+$full = @($feed.Assets | Where-Object { $_.Type -eq 'Full' -and $_.Version -eq $version })
+if($full.Count -ne 1 -or (Get-FileHash -LiteralPath (Join-Path release $full[0].FileName)).Hash -ne $full[0].SHA256)
+{
+   throw 'Missing, ambiguous or corrupt full update package.'
+}
+$updateExtract = Join-Path $tools 'verify-full'
+$cliExtract = Join-Path $tools 'verify-cli'
+[IO.Compression.ZipFile]::ExtractToDirectory($portableZip.FullName, $verifyExtract)
+[IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $PWD "release/$($full[0].FileName)"), $updateExtract)
+[IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $PWD "release/$cliZipName"), $cliExtract)
+foreach($resource in $requiredResources)
+{
+   $hash = (Get-FileHash -LiteralPath (Join-Path 'publish/app' $resource)).Hash
+   foreach($folder in @((Join-Path $verifyExtract 'current'), (Join-Path $updateExtract 'lib/app')))
+   {
+      if((Get-FileHash -LiteralPath (Join-Path $folder $resource)).Hash -ne $hash)
+      {
+         throw "The packaged copy of $resource does not match the published desktop app."
+      }
+   }
+}
+$shippedOwned = @(
+   Join-Path $verifyExtract 'Update.exe'
+   Join-Path $verifyExtract 'PerfectCup.exe'
+   Join-Path $updateExtract 'lib/app/Squirrel.exe'
+   Join-Path $updateExtract 'lib/app/PerfectCup_ExecutionStub.exe'
+   Join-Path $cliExtract 'perfectcup-windows.exe'
+   foreach($relative in $ownedBinaries | Where-Object { $_ -like 'publish/app/*' })
+   {
+      $leaf = Split-Path -Leaf $relative
+      Join-Path $verifyExtract "current/$leaf"
+      Join-Path $updateExtract "lib/app/$leaf"
+   }
+)
 foreach($binary in $shippedOwned)
 {
-   if(-not (Test-ExpectedSignature -FilePath $binary.FullName -SignToolPath $signtool.FullName -ExpectedSubject $env:ARTIFACT_SIGNING_SUBJECT))
+   if(-not (Test-Path -LiteralPath $binary -PathType Leaf) -or
+      -not (Test-ExpectedSignature -FilePath $binary -SignToolPath $signtool.FullName -ExpectedSubject $env:ARTIFACT_SIGNING_SUBJECT))
    {
-      throw "Shipped binary '$($binary.Name)' failed signature verification."
+      throw "Shipped binary '$binary' missing or failed signature verification."
    }
+}
+
+# Bind one CycloneDX inventory to each application artifact, including the bundled CLI.
+$cliDeps = Get-ChildItem -LiteralPath 'src/PerfectCup.Windows.Cli/bin/Release' -Recurse -Filter 'perfectcup-windows.deps.json' |
+   Where-Object { $_.Directory.Name -eq 'win-x64' } | Select-Object -First 1
+foreach($artifact in @(Get-ChildItem -LiteralPath release -File | Where-Object Extension -In '.exe', '.msi', '.zip', '.nupkg'))
+{
+   $isCli = $artifact.Name -eq $cliZipName
+   $depsFile = if($isCli) { $cliDeps.FullName } else { 'publish/app/PerfectCup.Windows.deps.json' }
+   & ./build/New-ReleaseInventory.ps1 -Artifact $artifact.FullName -Dependencies $depsFile -Version $version -IncludeVelopack:(!$isCli)
 }
 
 # Write SHA256SUMS over every asset and publish immutable draft-then-publish Gitea release.
@@ -359,8 +427,19 @@ $releaseFiles | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.Ful
    Set-Content -LiteralPath $sumsPath -Encoding ascii
 
 $api = "$env:GITHUB_SERVER_URL/api/v1/repos/$env:GITHUB_REPOSITORY"
-$headers = @{ Authorization = "token $env:TOKEN" }
-$draftBody = @{ tag_name = $tag; name = $tag; prerelease = $prerelease; draft = $true } | ConvertTo-Json
+$headers = @{ Authorization = "token $releaseToken" }
+$notes = @"
+## PerfectCup for Windows $version
+
+Download **$($setup.Name)** for a per-user install on Windows 10 or 11 (x64). Open Devices to pair your mug or try Connect Demo Mug.
+
+PerfectCup now reconnects to Windows-paired mugs when they come into range. To monitor several, choose **Menu > Preferences > Keep multiple mugs connected** and use the header to switch controls.
+
+Choose **Menu > Notifications** to mute alerts or adjust the low-battery threshold. A mug that stays low no longer triggers repeated warnings after brief coaster contact or a restart. LED settings now show the color confirmed by your mug.
+
+The MSI, portable ZIP and standalone CLI are alternative downloads. The update package and JSON feed are for automatic updates. Verify SHA-256 hashes against SHA256SUMS and check the installer signature before installing.
+"@
+$draftBody = @{ tag_name = $tag; name = "PerfectCup for Windows $version"; body = $notes; prerelease = $prerelease; draft = $true } | ConvertTo-Json
 $created = Invoke-RestMethod -Method Post -Headers $headers -ContentType 'application/json' -Body $draftBody "$api/releases"
 foreach($filePath in @($releaseFiles.FullName) + @($sumsPath))
 {
@@ -383,5 +462,5 @@ if(-not $prerelease)
          choco pack $spec.FullName --outputdirectory artifacts/distribution
       }
    }
-   Publish-ScoopBucketPullRequest -Version $version -Tag $tag -ApiBase $api -Headers $headers -Token $env:TOKEN
+   Publish-ScoopBucketPullRequest -Version $version -Tag $tag -ApiBase $api -Headers $headers -Token $releaseToken
 }
