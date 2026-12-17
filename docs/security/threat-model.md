@@ -3,7 +3,7 @@
 <!-- K22-SDLC-03. Update in any pull request that changes the attack surface, and review
      in every MINOR/MAJOR release checklist (K22-SEC-30). Method: data flow + STRIDE. -->
 
-- **Version reviewed:** 0.2.0 · **Last reviewed:** 2026-12-17
+- **Version reviewed:** 0.3.0 · **Last reviewed:** 2026-12-17
 
 ## 1. What the product is and does
 
@@ -85,10 +85,11 @@ flowchart LR
 ## 7. Accepted risks
 
 - In-app Velopack updates trust HTTPS transport and the `git.kof22.com` release server (Authenticode signatures protect user-run installers, portable archives, and Scoop installs; Velopack verifies SHA hashes during in-app apply).
-- Ember mugs use unauthenticated BLE advertisements for discovery; pairing and connection remain user-initiated (or limited to the user's remembered device address).
+- Ember mugs use unauthenticated BLE advertisements for discovery; pairing is user-initiated and automatic reconnection is limited to mugs paired in Windows.
 
 ## 8. Review log
 
 | Date | Version | Reviewer | Changes |
 | --- | --- | --- | --- |
+| 2026-12-17 | 0.3.0 | Codex release review | Reviewed temperature steps, preset writes and active mug selection. Commands retain the shared controller bounds. Copy version excludes mug data. Private UI tests use simulated transport and separate data directories. The desktop shares the Windows account and is not a security boundary. The package checks require the tray XAML resource. |
 | 2026-12-12 | 0.1.0-dev | maintainer | Initial PerfectCup threat model covering BLE advertisements, GATT protocol parsing, DSK/UDSK redaction, and Win32 tray shell |

@@ -17,6 +17,7 @@
 
    <ItemGroup>
       <Using Include="Xunit" />
+      <Compile Include="..\..\src\PerfectCup.Windows\TestDesktop.cs" Link="TestDesktop.cs" />
    </ItemGroup>
 
    <ItemGroup>

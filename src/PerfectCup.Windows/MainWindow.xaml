@@ -16,71 +16,56 @@
          <RowDefinition Height="Auto" />
       </Grid.RowDefinitions>
 
-      <!-- Clean Fluent Header: Consistent Mug Identity, Freshness, Quick Actions, and Overflow Menu -->
-      <Border Grid.Row="0" Padding="16,10" BorderThickness="0,0,0,1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+      <Border Padding="8,4,16,4" BorderThickness="0,0,0,1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
          <Grid ColumnSpacing="10">
             <Grid.ColumnDefinitions>
+               <ColumnDefinition Width="Auto" />
                <ColumnDefinition Width="*" />
                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
+            <MenuBar VerticalAlignment="Center">
+               <MenuBarItem x:Name="FileMenu" Title="File" AccessKey="F">
+                  <MenuFlyoutItem x:Name="SettingsMenuItem" Text="Settings" Icon="Setting" KeyboardAcceleratorTextOverride="Ctrl+," Click="OpenSettings_Click" />
+                  <MenuFlyoutItem x:Name="HideToTrayMenuItem" Text="Hide to tray" Click="HideToTray_Click" />
+                  <MenuFlyoutSeparator />
+                  <MenuFlyoutItem x:Name="ExitMenuItem" Text="Exit" Click="Exit_Click" />
+               </MenuBarItem>
+               <MenuBarItem x:Name="MugMenu" Title="Mug" AccessKey="M">
+                  <MenuFlyoutItem Text="Manage devices" Icon="Link" Click="ManageDevices_Click" />
+                  <MenuFlyoutItem x:Name="RefreshMenuItem" Text="Refresh" Icon="Refresh" KeyboardAcceleratorTextOverride="F5" Click="RefreshAll_Click" />
+                  <MenuFlyoutSeparator />
+                  <MenuFlyoutItem x:Name="HeaterMenuItem" Text="Turn heater off" Click="HeaterToggle_Click" />
+               </MenuBarItem>
+               <MenuBarItem x:Name="ViewMenu" Title="View" AccessKey="V">
+                  <MenuFlyoutItem Text="Home" Icon="Home" Click="Home_Click" />
+                  <MenuFlyoutItem Text="Diagnostics" Icon="Repair" Click="Diagnostics_Click" />
+                  <MenuFlyoutItem x:Name="QuickControlsMenuItem" Text="Quick controls" Click="QuickControls_Click" />
+                  <MenuFlyoutItem x:Name="ActivityLogMenuItem" Text="Activity log" Click="ActivityLog_Click" />
+               </MenuBarItem>
+               <MenuBarItem x:Name="HelpMenu" Title="Help" AccessKey="H">
+                  <MenuFlyoutItem x:Name="CheckForUpdatesMenuItem" Text="Check for updates" Click="CheckForUpdates_Click" />
+                  <MenuFlyoutSeparator />
+                  <MenuFlyoutItem x:Name="AboutMenuItem" Text="About PerfectCup" Click="About_Click" />
+               </MenuBarItem>
+            </MenuBar>
 
-            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-               <Ellipse x:Name="ConnectionDot" Width="10" Height="10" Fill="#64748B" VerticalAlignment="Center" />
-               <StackPanel Spacing="1">
-                  <TextBlock x:Name="HeaderMugNameText" Text="PerfectCup" Style="{ThemeResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" />
-                  <TextBlock x:Name="HeaderSubtitleText" Text="Disconnected · Not synced yet" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
-               </StackPanel>
-            </StackPanel>
-
-            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-               <ComboBox x:Name="ActiveMugBox" Visibility="Collapsed" AutomationProperties.Name="Active mug" MaxWidth="205" SelectionChanged="ActiveMug_SelectionChanged" />
-               <Button x:Name="ManageDevicesHeaderButton" Content="Devices" Click="ManageDevices_Click" />
-               <Button x:Name="RefreshHeroButton" Content="Refresh" Click="RefreshAll_Click" />
-               <Button x:Name="MoreMenuButton" Content="Menu" AutomationProperties.Name="Application menu">
-                  <Button.Flyout>
-                     <MenuFlyout x:Name="AppOverflowFlyout">
-                        <MenuFlyoutItem x:Name="QuickControlsMenuItem" Text="Open Quick Controls Flyout" Click="QuickControls_Click" />
-                        <MenuFlyoutItem x:Name="HideToTrayMenuItem" Text="Hide to System Tray" Click="HideToTray_Click" />
-                        <MenuFlyoutSeparator />
-                        <MenuFlyoutSubItem x:Name="ThemeSubMenu" Text="Theme">
-                           <RadioMenuFlyoutItem x:Name="ThemeSystem" Text="System theme" GroupName="Theme" Tag="System" Click="Theme_Click" />
-                           <RadioMenuFlyoutItem x:Name="ThemeLight" Text="Light theme" GroupName="Theme" Tag="Light" Click="Theme_Click" />
-                           <RadioMenuFlyoutItem x:Name="ThemeDark" Text="Dark theme" GroupName="Theme" Tag="Dark" Click="Theme_Click" />
-                        </MenuFlyoutSubItem>
-                        <MenuFlyoutSubItem x:Name="PreferencesSubMenu" Text="Preferences">
-                           <ToggleMenuFlyoutItem x:Name="SplashToggle" Text="Show splash at startup" Click="Splash_Click" />
-                           <ToggleMenuFlyoutItem x:Name="UpdateCheckToggle" Text="Check for updates at startup" Click="UpdateCheck_Click" />
-                           <ToggleMenuFlyoutItem x:Name="CloseToTrayToggle" Text="Minimize to system tray on close" Click="CloseToTray_Click" />
-                           <ToggleMenuFlyoutItem x:Name="StartWithWindowsToggle" Text="Start with Windows (minimized to tray)" Click="StartWithWindows_Click" />
-                           <ToggleMenuFlyoutItem x:Name="AutoReconnectToggle" Text="Auto-connect to paired mugs" Click="AutoReconnect_Click" />
-                           <ToggleMenuFlyoutItem x:Name="MultipleMugsToggle" Text="Keep multiple mugs connected" Click="MultipleMugs_Click" />
-                        </MenuFlyoutSubItem>
-                        <MenuFlyoutSubItem x:Name="NotificationsMenu" Text="Notifications">
-                           <ToggleMenuFlyoutItem x:Name="NotificationsToggle" Text="Allow mug notifications" Click="Notifications_Click" />
-                           <MenuFlyoutSeparator />
-                           <ToggleMenuFlyoutItem x:Name="NotifyTargetToggle" Text="Notify when target temperature reached" Click="NotifyTarget_Click" />
-                           <MenuFlyoutSubItem x:Name="BatteryMenu" Text="Low battery warning">
-                              <RadioMenuFlyoutItem x:Name="LowBatteryOff" Text="Off" GroupName="LowBattery" Tag="0" Click="LowBatteryThreshold_Click" />
-                              <RadioMenuFlyoutItem x:Name="LowBattery5" Text="5%" GroupName="LowBattery" Tag="5" Click="LowBatteryThreshold_Click" />
-                              <RadioMenuFlyoutItem x:Name="LowBattery10" Text="10%" GroupName="LowBattery" Tag="10" Click="LowBatteryThreshold_Click" />
-                              <RadioMenuFlyoutItem x:Name="LowBattery15" Text="15%" GroupName="LowBattery" Tag="15" Click="LowBatteryThreshold_Click" />
-                              <RadioMenuFlyoutItem x:Name="LowBattery20" Text="20%" GroupName="LowBattery" Tag="20" Click="LowBatteryThreshold_Click" />
-                           </MenuFlyoutSubItem>
-                        </MenuFlyoutSubItem>
-                        <MenuFlyoutSeparator />
-                        <MenuFlyoutItem x:Name="CheckForUpdatesMenuItem" Text="Check for updates" Click="CheckForUpdates_Click" />
-                        <MenuFlyoutItem x:Name="ActivityLogMenuItem" Text="Activity log" Click="ActivityLog_Click" />
-                        <MenuFlyoutItem x:Name="AboutMenuItem" Text="About PerfectCup" Click="About_Click" />
-                        <MenuFlyoutSeparator />
-                        <MenuFlyoutItem x:Name="ExitMenuItem" Text="Exit" Click="Exit_Click" />
-                     </MenuFlyout>
-                  </Button.Flyout>
-               </Button>
-            </StackPanel>
+            <Grid Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" ColumnSpacing="8">
+               <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto" />
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+               </Grid.ColumnDefinitions>
+               <Ellipse x:Name="ConnectionDot" Width="9" Height="9" Fill="#64748B" />
+               <TextBlock x:Name="HeaderMugNameText" Grid.Column="1" Style="{ThemeResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+               <ComboBox x:Name="ActiveMugBox" Grid.Column="1" Visibility="Collapsed" AutomationProperties.Name="Active mug" MaxWidth="205" SelectionChanged="ActiveMug_SelectionChanged" />
+               <TextBlock x:Name="HeaderSubtitleText" AutomationProperties.LiveSetting="Polite" Grid.Column="2" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+            </Grid>
+            <Button Grid.Column="2" x:Name="RefreshHeroButton" AutomationProperties.Name="Refresh mug" ToolTipService.ToolTip="Refresh mug (F5)" Click="RefreshAll_Click">
+               <SymbolIcon Symbol="Refresh" />
+            </Button>
          </Grid>
       </Border>
 
-      <!-- Top NavigationView separating Home, Devices, and Diagnostics -->
       <NavigationView
          x:Name="MainNavView"
          Grid.Row="1"
@@ -92,6 +77,7 @@
             <NavigationViewItem x:Name="NavHomeItem" Content="Home" Tag="Home" Icon="Home" IsSelected="True" />
             <NavigationViewItem x:Name="NavDevicesItem" Content="Devices" Tag="Devices" Icon="Link" />
             <NavigationViewItem x:Name="NavDiagnosticsItem" Content="Diagnostics" Tag="Diagnostics" Icon="Repair" />
+            <NavigationViewItem x:Name="NavSettingsItem" Content="Settings" Tag="Settings" Icon="Setting" />
          </NavigationView.MenuItems>
 
          <Grid>
@@ -127,8 +113,11 @@
                      </Grid>
                   </Border>
 
-                  <!-- Connected Primary Workspace: Drink Temperature + Target Controls (Left) and Battery & Liquid (Right) -->
-                  <Grid ColumnSpacing="16" RowSpacing="16">
+                  <Grid x:Name="DashboardGrid" ColumnSpacing="16" SizeChanged="Dashboard_SizeChanged">
+                     <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                     </Grid.RowDefinitions>
                      <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="1.25*" />
                         <ColumnDefinition Width="*" />
@@ -142,10 +131,7 @@
                                  <ColumnDefinition Width="*" />
                                  <ColumnDefinition Width="Auto" />
                               </Grid.ColumnDefinitions>
-                              <StackPanel Grid.Column="0" Spacing="2">
-                                 <TextBlock x:Name="HomeMugTitleText" Text="No mug connected" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                 <TextBlock x:Name="ModelHeroText" Text="Connect a mug to monitor and control temperature" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                              </StackPanel>
+                              <TextBlock Text="Temperature" Style="{ThemeResource SubtitleTextBlockStyle}" />
 
                               <!-- Mutually exclusive temperature unit toggles -->
                               <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Top">
@@ -161,15 +147,15 @@
                                  <ColumnDefinition Width="*" />
                               </Grid.ColumnDefinitions>
                               <StackPanel Grid.Column="0" Spacing="2">
-                                 <TextBlock Text="DRINK TEMPERATURE" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                 <TextBlock Text="Current" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                  <TextBlock x:Name="CurrentTempHeroText" Text="--" FontSize="40" FontWeight="Bold" />
                                  <TextBlock x:Name="LiquidStateHeroText" Text="Disconnected" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                               </StackPanel>
 
                               <StackPanel Grid.Column="1" Spacing="4">
-                                 <TextBlock Text="TARGET &amp; HEATER STATUS" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                 <TextBlock x:Name="TargetTempHeroText" Text="--" FontSize="28" FontWeight="SemiBold" />
-                                 <TextBlock x:Name="HeaterStatusBadgeText" Text="Status: Unknown" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                 <TextBlock Text="Target" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                 <TextBlock x:Name="TargetTempHeroText" Text="--" TextWrapping="Wrap" FontSize="28" FontWeight="SemiBold" />
+                                 <TextBlock x:Name="HeaterStatusBadgeText" TextWrapping="Wrap" Text="Status: Unknown" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                               </StackPanel>
                            </Grid>
 
@@ -185,9 +171,11 @@
                                  Minimum="120"
                                  Maximum="145"
                                  ValueChanged="TargetTempNumberBox_ValueChanged" />
-                              <Button x:Name="ApplyTargetButton" Content="Apply" VerticalAlignment="Bottom" Click="ApplyTarget_Click" Style="{ThemeResource AccentButtonStyle}" />
+                              <Button x:Name="ApplyTargetButton" Content="Apply target" AutomationProperties.Name="Apply target" VerticalAlignment="Bottom" Click="ApplyTarget_Click" Style="{ThemeResource AccentButtonStyle}" />
                               <Button x:Name="HeaterOffButton" Content="Turn Heater Off" VerticalAlignment="Bottom" Click="HeaterToggle_Click" />
                            </StackPanel>
+
+                           <TextBlock x:Name="TargetFeedback" Visibility="Collapsed" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" Style="{ThemeResource CaptionTextBlockStyle}" />
 
                            <!-- Temperature-Labeled Presets -->
                            <StackPanel Spacing="6">
@@ -198,7 +186,7 @@
                      </Border>
 
                      <!-- Right Column: Separate Battery & Endurance Card + Separate Liquid Card -->
-                     <StackPanel Grid.Column="1" Spacing="16">
+                     <StackPanel x:Name="TelemetryCards" Grid.Column="1" Spacing="16">
                         <!-- Battery & Observed Endurance Card -->
                         <Border Padding="20" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
                            <StackPanel Spacing="10">
@@ -207,32 +195,30 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                  </Grid.ColumnDefinitions>
-                                 <TextBlock Grid.Column="0" Text="Battery &amp; Endurance" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                 <TextBlock Grid.Column="0" Text="Battery" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                  <TextBlock x:Name="BatteryCoasterText" Grid.Column="1" Text="--" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                               </Grid>
 
                               <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                  <TextBlock x:Name="BatteryChargeText" Text="--" FontSize="24" FontWeight="SemiBold" />
-                                 <TextBlock x:Name="BatteryTemperatureText" Text="Battery temperature: --" FontSize="12" VerticalAlignment="Bottom" Margin="0,0,0,4" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                               </StackPanel>
 
                               <ProgressBar x:Name="BatteryLevelBar" Minimum="0" Maximum="100" Value="0" AutomationProperties.Name="Battery charge percentage" />
 
-                              <TextBlock x:Name="BatteryHealthText" Text="Hardware battery health: Not reported by mug" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-
-                              <Border Padding="10" CornerRadius="6" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                              <Expander x:Name="BatteryDetails" Header="Health and endurance" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                                  <StackPanel Spacing="4">
-                                    <TextBlock Text="OBSERVED HEATING ENDURANCE" FontSize="10" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock x:Name="BatteryTemperatureText" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock x:Name="BatteryHealthText" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     <TextBlock x:Name="EnduranceHeadlineText" Text="Collecting baseline (0/3 runs)" FontWeight="SemiBold" FontSize="13" TextWrapping="Wrap" />
                                     <TextBlock x:Name="EnduranceDetailText" Text="Complete 3 uninterrupted off-coaster heating runs to establish your personal baseline." FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                                     <TextBlock x:Name="GuidedCalibrationStatusText" Text="" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
-                                    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+                                    <StackPanel Spacing="8" Margin="0,4,0,0">
                                        <Button x:Name="StartCalibrationButton" Content="Start Guided Test" Click="StartCalibration_Click" />
                                        <Button x:Name="CancelCalibrationButton" Content="Cancel Test" Click="CancelCalibration_Click" Visibility="Collapsed" />
                                        <Button x:Name="ResetEnduranceButton" Content="Reset History" Click="ResetEndurance_Click" />
                                     </StackPanel>
                                  </StackPanel>
-                              </Border>
+                              </Expander>
                            </StackPanel>
                         </Border>
 
@@ -254,7 +240,11 @@
 
                   <!-- Collapsible P1 Expander: Personalization (LED ColorPicker + Mug Name) -->
                   <Expander x:Name="PersonalizationSection" Header="Personalization" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="False">
-                     <Grid ColumnSpacing="20" RowSpacing="12" Padding="4">
+                     <Grid x:Name="PersonalizationGrid" ColumnSpacing="20" RowSpacing="12" Padding="4" SizeChanged="Personalization_SizeChanged">
+                        <Grid.RowDefinitions>
+                           <RowDefinition Height="Auto" />
+                           <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
                         <Grid.ColumnDefinitions>
                            <ColumnDefinition Width="*" />
                            <ColumnDefinition Width="*" />
@@ -289,7 +279,7 @@
                         </StackPanel>
                         </ContentControl>
 
-                        <StackPanel Grid.Column="1" Spacing="8">
+                        <StackPanel x:Name="RenamePanel" Grid.Column="1" Spacing="8">
                            <TextBlock Text="Mug Name" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                            <StackPanel Orientation="Horizontal" Spacing="8">
                               <TextBox x:Name="MugNameBox" Width="190" MaxLength="16" PlaceholderText="Mug name (1-16 chars)" AutomationProperties.Name="Mug name" />
@@ -417,11 +407,152 @@
                   </Expander>
                </StackPanel>
             </ScrollViewer>
+
+            <ScrollViewer x:Name="SettingsView" Padding="24,16,24,28" Visibility="Collapsed">
+               <StackPanel Spacing="12" MaxWidth="800" HorizontalAlignment="Stretch">
+                  <TextBlock Text="Settings" Style="{ThemeResource TitleTextBlockStyle}" />
+                  <TextBlock x:Name="SettingsFeedback" Text="Changes are saved automatically." TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                  <TextBlock Text="Connections" Style="{ThemeResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
+                  <Border CornerRadius="8" Padding="18,14" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                     <StackPanel Spacing="16">
+                        <Grid ColumnSpacing="24">
+                           <Grid.ColumnDefinitions>
+                              <ColumnDefinition Width="*" />
+                              <ColumnDefinition Width="Auto" />
+                           </Grid.ColumnDefinitions>
+                           <StackPanel Spacing="3" VerticalAlignment="Center">
+                              <TextBlock Text="Auto-connect to paired mugs" TextWrapping="Wrap" />
+                              <TextBlock Text="Look for mugs paired with Windows whenever PerfectCup is running." TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                           </StackPanel>
+                           <ToggleSwitch x:Name="AutoReconnectToggle" Grid.Column="1" AutomationProperties.Name="Auto-connect to paired mugs" Toggled="Preference_Toggled" />
+                        </Grid>
+                        <Grid ColumnSpacing="24">
+                           <Grid.ColumnDefinitions>
+                              <ColumnDefinition Width="*" />
+                              <ColumnDefinition Width="Auto" />
+                           </Grid.ColumnDefinitions>
+                           <StackPanel Spacing="3" VerticalAlignment="Center">
+                              <TextBlock Text="Keep multiple mugs connected" TextWrapping="Wrap" />
+                              <TextBlock Text="Use the mug selector to choose which one to control." TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                           </StackPanel>
+                           <ToggleSwitch x:Name="MultipleMugsToggle" Grid.Column="1" AutomationProperties.Name="Keep multiple mugs connected" Toggled="Preference_Toggled" />
+                        </Grid>
+                     </StackPanel>
+                  </Border>
+                  <TextBlock Text="Notifications" Style="{ThemeResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
+                  <Border CornerRadius="8" Padding="18,14" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                     <StackPanel Spacing="16">
+                        <Grid ColumnSpacing="24">
+                           <Grid.ColumnDefinitions>
+                              <ColumnDefinition Width="*" />
+                              <ColumnDefinition Width="Auto" />
+                           </Grid.ColumnDefinitions>
+                           <StackPanel Spacing="3" VerticalAlignment="Center">
+                              <TextBlock Text="Allow mug notifications" TextWrapping="Wrap" />
+                              <TextBlock Text="Muting keeps your individual alert preferences." TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                           </StackPanel>
+                           <ToggleSwitch x:Name="NotificationsToggle" Grid.Column="1" AutomationProperties.Name="Allow mug notifications" Toggled="Preference_Toggled" />
+                        </Grid>
+                        <Grid ColumnSpacing="24">
+                           <Grid.ColumnDefinitions>
+                              <ColumnDefinition Width="*" />
+                              <ColumnDefinition Width="Auto" />
+                           </Grid.ColumnDefinitions>
+                           <StackPanel Spacing="3" VerticalAlignment="Center">
+                              <TextBlock Text="Drink reaches target temperature" TextWrapping="Wrap" />
+                           </StackPanel>
+                           <ToggleSwitch x:Name="NotifyTargetToggle" Grid.Column="1" AutomationProperties.Name="Drink reaches target temperature" Toggled="Preference_Toggled" />
+                        </Grid>
+                        <Grid ColumnSpacing="24">
+                           <Grid.ColumnDefinitions>
+                              <ColumnDefinition Width="*" />
+                              <ColumnDefinition Width="Auto" />
+                           </Grid.ColumnDefinitions>
+                           <StackPanel Spacing="3" VerticalAlignment="Center">
+                              <TextBlock Text="Low battery warning" TextWrapping="Wrap" />
+                              <TextBlock Text="One alert per mug while off the coaster. Alerts resume after the charge rises more than two points above this level." TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                           </StackPanel>
+                           <ComboBox x:Name="BatteryMenu" Grid.Column="1" Width="130" AutomationProperties.Name="Low battery warning" SelectionChanged="Preference_SelectionChanged" />
+                        </Grid>
+                     </StackPanel>
+                  </Border>
+                  <TextBlock Text="Appearance and startup" Style="{ThemeResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
+                  <Border CornerRadius="8" Padding="18,14" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                     <StackPanel Spacing="16">
+                        <Grid ColumnSpacing="24">
+                           <Grid.ColumnDefinitions>
+                              <ColumnDefinition Width="*" />
+                              <ColumnDefinition Width="Auto" />
+                           </Grid.ColumnDefinitions>
+                           <StackPanel Spacing="3" VerticalAlignment="Center">
+                              <TextBlock Text="App theme" TextWrapping="Wrap" />
+                           </StackPanel>
+                           <ComboBox x:Name="ThemeBox" Grid.Column="1" Width="130" AutomationProperties.Name="App theme" SelectionChanged="Preference_SelectionChanged" >
+                              <ComboBoxItem x:Name="ThemeSystem" Content="System" />
+                              <ComboBoxItem x:Name="ThemeLight" Content="Light" />
+                              <ComboBoxItem x:Name="ThemeDark" Content="Dark" />
+                           </ComboBox>
+                        </Grid>
+                        <Grid ColumnSpacing="24">
+                           <Grid.ColumnDefinitions>
+                              <ColumnDefinition Width="*" />
+                              <ColumnDefinition Width="Auto" />
+                           </Grid.ColumnDefinitions>
+                           <StackPanel Spacing="3" VerticalAlignment="Center">
+                              <TextBlock Text="Start with Windows" TextWrapping="Wrap" />
+                              <TextBlock Text="Open quietly in the system tray when you sign in." TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                           </StackPanel>
+                           <ToggleSwitch x:Name="StartWithWindowsToggle" Grid.Column="1" AutomationProperties.Name="Start with Windows" Toggled="Preference_Toggled" />
+                        </Grid>
+                        <Grid ColumnSpacing="24">
+                           <Grid.ColumnDefinitions>
+                              <ColumnDefinition Width="*" />
+                              <ColumnDefinition Width="Auto" />
+                           </Grid.ColumnDefinitions>
+                           <StackPanel Spacing="3" VerticalAlignment="Center">
+                              <TextBlock Text="Keep running when the window closes" TextWrapping="Wrap" />
+                              <TextBlock Text="Use File → Exit to quit PerfectCup." TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                           </StackPanel>
+                           <ToggleSwitch x:Name="CloseToTrayToggle" Grid.Column="1" AutomationProperties.Name="Keep running when the window closes" Toggled="Preference_Toggled" />
+                        </Grid>
+                        <Grid ColumnSpacing="24">
+                           <Grid.ColumnDefinitions>
+                              <ColumnDefinition Width="*" />
+                              <ColumnDefinition Width="Auto" />
+                           </Grid.ColumnDefinitions>
+                           <StackPanel Spacing="3" VerticalAlignment="Center">
+                              <TextBlock Text="Show the splash screen at startup" TextWrapping="Wrap" />
+                           </StackPanel>
+                           <ToggleSwitch x:Name="SplashToggle" Grid.Column="1" AutomationProperties.Name="Show the splash screen at startup" Toggled="Preference_Toggled" />
+                        </Grid>
+                     </StackPanel>
+                  </Border>
+                  <TextBlock Text="Updates and support" Style="{ThemeResource BodyStrongTextBlockStyle}" Margin="0,8,0,0" />
+                  <Border CornerRadius="8" Padding="18,14" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                     <StackPanel Spacing="16">
+                        <Grid ColumnSpacing="24">
+                           <Grid.ColumnDefinitions>
+                              <ColumnDefinition Width="*" />
+                              <ColumnDefinition Width="Auto" />
+                           </Grid.ColumnDefinitions>
+                           <StackPanel Spacing="3" VerticalAlignment="Center">
+                              <TextBlock Text="Check for updates at startup" TextWrapping="Wrap" />
+                           </StackPanel>
+                           <ToggleSwitch x:Name="UpdateCheckToggle" Grid.Column="1" AutomationProperties.Name="Check for updates at startup" Toggled="Preference_Toggled" />
+                        </Grid>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                           <Button Content="Check for updates" Click="CheckForUpdates_Click" />
+                           <Button Content="About PerfectCup" Click="About_Click" />
+                        </StackPanel>
+                     </StackPanel>
+                  </Border>
+               </StackPanel>
+            </ScrollViewer>
          </Grid>
       </NavigationView>
 
       <!-- Footer Status Bar -->
-      <Border Grid.Row="2" Padding="20,8" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+      <Border x:Name="StatusBar" Grid.Row="2" Padding="20,8" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
          <Grid ColumnSpacing="12">
             <Grid.ColumnDefinitions>
                <ColumnDefinition Width="*" />

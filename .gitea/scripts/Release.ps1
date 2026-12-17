@@ -242,7 +242,7 @@ dotnet publish src/PerfectCup.Windows/PerfectCup.Windows.csproj -c Release -p:Pl
 dotnet publish src/PerfectCup.Windows.Cli/PerfectCup.Windows.Cli.csproj -c Release -r win-x64 --self-contained "-p:Version=$version" -p:RestoreLockedMode=true -o publish/cli
 
 # A successful Windows App SDK publish can omit the compiled XAML. Fail before signing.
-$requiredResources = @('App.xbf', 'MainWindow.xbf', 'PerfectCup.Windows.pri')
+$requiredResources = @('App.xbf', 'MainWindow.xbf', 'TrayFlyoutWindow.xbf', 'PerfectCup.Windows.pri')
 foreach($resource in $requiredResources)
 {
    if(-not (Test-Path -LiteralPath (Join-Path 'publish/app' $resource) -PathType Leaf))
@@ -433,9 +433,14 @@ $notes = @"
 
 Download **$($setup.Name)** for a per-user install on Windows 10 or 11 (x64). Open Devices to pair your mug or try Connect Demo Mug.
 
-PerfectCup now reconnects to Windows-paired mugs when they come into range. To monitor several, choose **Menu > Preferences > Keep multiple mugs connected** and use the header to switch controls.
+### What's new
 
-Choose **Menu > Notifications** to mute alerts or adjust the low-battery threshold. A mug that stays low no longer triggers repeated warnings after brief coaster contact or a restart. LED settings now show the color confirmed by your mug.
+- Adjust the target or choose a preset from the redesigned tray panel. The heater switch resumes your previous target.
+- Set automatic connections and low battery alerts in **Settings** (Ctrl+,). Muting preserves your alert preferences.
+- See the same fractional target in Home and the tray. Refreshing the mug keeps your unfinished edit.
+- Use **Help > About PerfectCup** to copy the version without sharing mug details.
+
+[Release checklist](https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/issues/4)
 
 The MSI, portable ZIP and standalone CLI are alternative downloads. The update package and JSON feed are for automatic updates. Verify SHA-256 hashes against SHA256SUMS and check the installer signature before installing.
 "@

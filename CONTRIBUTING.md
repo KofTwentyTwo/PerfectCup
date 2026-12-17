@@ -34,8 +34,9 @@ dotnet test tests/PerfectCup.Windows.Cli.Tests --no-build --settings coverage.ru
 # BLE parser fuzz suite (K22-TEST-25)
 dotnet test tests/PerfectCup.Windows.Core.Tests --no-build --filter Category=Fuzz
 
-# End-to-end UI tests: FlaUI launches the app (needs an interactive desktop)
-dotnet test tests/PerfectCup.Windows.UiTests --no-build
+# Run WinUI tests on a private Windows desktop. Ordinary dotnet test skips them.
+# Optional: set PERFECTCUP_TEST_IMAGES to a directory for demo window screenshots.
+pwsh -NoProfile -File build/Invoke-IsolatedUiTests.ps1
 
 # Style gate (Kingsrook layout, analyzers, naming; build the WinUI project directly for x64 first)
 dotnet build src/PerfectCup.Windows/PerfectCup.Windows.csproj -p:Platform=x64 -warnaserror --no-restore

@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+   x:Class="PerfectCup.Windows.Tray.TrayFlyoutWindow"
+   xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+   Title="PerfectCup Quick Controls">
+   <Window.SystemBackdrop>
+      <MicaBackdrop />
+   </Window.SystemBackdrop>
+
+   <ScrollViewer x:Name="FlyoutRoot" VerticalScrollBarVisibility="Auto" KeyDown="Flyout_KeyDown">
+      <StackPanel x:Name="PanelContent" Background="{ThemeResource LayerFillColorDefaultBrush}" SizeChanged="Content_SizeChanged">
+         <Grid Margin="14,14,18,14" ColumnSpacing="10">
+            <Grid.ColumnDefinitions>
+               <ColumnDefinition Width="Auto" />
+               <ColumnDefinition Width="*" />
+               <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Image Source="ms-appx:///Assets/Brand/app-icon.svg" Width="48" Height="48" AutomationProperties.AccessibilityView="Raw" />
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+               <TextBlock x:Name="QuickMugName" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+               <StackPanel Orientation="Horizontal" Spacing="6">
+                  <Ellipse x:Name="ConnectedDot" Fill="{ThemeResource SystemFillColorSuccessBrush}" Width="7" Height="7" />
+                  <TextBlock x:Name="QuickConnection" Style="{ThemeResource CaptionTextBlockStyle}"
+                     Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.LiveSetting="Polite" />
+               </StackPanel>
+            </StackPanel>
+            <StackPanel x:Name="PowerDetails" Grid.Column="2" VerticalAlignment="Center" Spacing="3">
+               <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="6">
+                  <Grid Width="24" Height="12" VerticalAlignment="Center">
+                     <Border Width="21" HorizontalAlignment="Left" BorderThickness="1" CornerRadius="3" Padding="2" BorderBrush="{ThemeResource TextFillColorSecondaryBrush}">
+                        <Rectangle x:Name="ChargeFill" HorizontalAlignment="Left" RadiusX="1" RadiusY="1" Fill="{ThemeResource AccentFillColorDefaultBrush}" />
+                     </Border>
+                     <Border HorizontalAlignment="Right" Width="2" Height="5" CornerRadius="1" Background="{ThemeResource TextFillColorSecondaryBrush}" />
+                  </Grid>
+                  <TextBlock x:Name="QuickCharge" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+               </StackPanel>
+               <TextBlock x:Name="QuickCoaster" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            </StackPanel>
+         </Grid>
+
+         <StackPanel x:Name="ConnectedControls" Margin="18,0,18,18" Spacing="12">
+            <Border CornerRadius="12" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+               BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+               <StackPanel>
+                  <Grid Padding="16,14,16,16" ColumnSpacing="8">
+                     <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                     </Grid.ColumnDefinitions>
+                     <StackPanel VerticalAlignment="Center">
+                        <TextBlock x:Name="QuickTemperature" FontSize="36" FontWeight="SemiBold" />
+                        <TextBlock x:Name="QuickState" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                     </StackPanel>
+                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                        <TextBlock Text="Heater" HorizontalAlignment="Center" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <ToggleSwitch x:Name="QuickHeater" AutomationProperties.Name="Heater" MinWidth="0"
+                           OnContent="" OffContent="" Toggled="Heater_Toggled" HorizontalAlignment="Center" />
+                     </StackPanel>
+                  </Grid>
+                  <Grid Padding="16,10,12,10" ColumnSpacing="8" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+                     <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                     </Grid.ColumnDefinitions>
+                     <TextBlock Text="Target" VerticalAlignment="Center" />
+                     <Button x:Name="QuickDecrease" Grid.Column="1" Width="36" Height="34" Padding="0"
+                        AutomationProperties.Name="Decrease target" Click="Decrease_Click">
+                        <FontIcon Glyph="&#xE738;" FontSize="14" />
+                     </Button>
+                     <TextBlock x:Name="QuickTarget" Grid.Column="2" MinWidth="78" FontSize="17" FontWeight="SemiBold"
+                        VerticalAlignment="Center" TextAlignment="Center" AutomationProperties.LiveSetting="Polite" />
+                     <Button x:Name="QuickIncrease" Grid.Column="3" Width="36" Height="34" Padding="0"
+                        AutomationProperties.Name="Increase target" Click="Increase_Click">
+                        <FontIcon Glyph="&#xE710;" FontSize="14" />
+                     </Button>
+                  </Grid>
+               </StackPanel>
+            </Border>
+            <TextBlock x:Name="QuickError" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"
+               Foreground="{ThemeResource SystemFillColorCriticalBrush}" TextWrapping="Wrap" />
+            <StackPanel Spacing="7">
+               <TextBlock x:Name="PresetHeading" Text="Presets" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+               <Grid x:Name="QuickPresets" ColumnSpacing="8" RowSpacing="8" />
+            </StackPanel>
+         </StackPanel>
+
+         <StackPanel x:Name="OfflineControls" Spacing="12" Margin="18,0,18,18">
+            <TextBlock x:Name="QuickHint" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            <Button x:Name="QuickDevices" HorizontalAlignment="Stretch" Content="Manage devices"
+               Style="{ThemeResource AccentButtonStyle}" Click="Devices_Click" />
+         </StackPanel>
+
+         <Grid Padding="12,9" ColumnSpacing="8" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+            <Grid.ColumnDefinitions>
+               <ColumnDefinition Width="*" />
+               <ColumnDefinition Width="Auto" />
+               <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Button x:Name="QuickOpen" Style="{ThemeResource SubtleButtonStyle}" Click="Open_Click" AutomationProperties.Name="Open PerfectCup" Padding="6,6">
+               <StackPanel Orientation="Horizontal" Spacing="8">
+                  <FontIcon Glyph="&#xE8A7;" FontSize="14" />
+                  <TextBlock Text="Open PerfectCup" />
+               </StackPanel>
+            </Button>
+            <StackPanel x:Name="Units" Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+               <ToggleButton x:Name="QuickFahrenheit" Content="°F" AutomationProperties.Name="Fahrenheit" Click="Unit_Click" MinWidth="36" Padding="6,3" />
+               <ToggleButton x:Name="QuickCelsius" Content="°C" AutomationProperties.Name="Celsius" Click="Unit_Click" MinWidth="36" Padding="6,3" />
+            </StackPanel>
+            <Button x:Name="QuickSettings" Grid.Column="2" Style="{ThemeResource SubtleButtonStyle}" Click="Settings_Click"
+               AutomationProperties.Name="Settings" ToolTipService.ToolTip="Settings" Width="36" Padding="0">
+               <FontIcon Glyph="&#xE713;" FontSize="16" />
+            </Button>
+         </Grid>
+      </StackPanel>
+   </ScrollViewer>
+</Window>

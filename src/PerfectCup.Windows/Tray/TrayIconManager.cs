@@ -40,7 +40,7 @@ public sealed partial class TrayIconManager : IDisposable
    private const uint TpmBottomAlign = 0x0020;
 
    private const uint CmdQuickControls = 1001;
-   private const uint CmdOpenDebug = 1002;
+   private const uint CmdOpenMain = 1002;
    private const uint CmdRefresh = 1003;
    private const uint CmdHeaterOff = 1004;
    private const uint CmdToggleConnection = 1005;
@@ -70,6 +70,11 @@ public sealed partial class TrayIconManager : IDisposable
       _taskbarCreatedMessage = RegisterWindowMessage("TaskbarCreated");
       _className = "PerfectCupTrayHost_" + Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture);
 
+      if(TestDesktop.Requested is not null)
+      {
+         return;
+      }
+
       var wndClass = new WndClassEx
       {
          CbSize = (uint)Marshal.SizeOf<WndClassEx>(),
@@ -90,8 +95,8 @@ public sealed partial class TrayIconManager : IDisposable
    /// <summary>Raised when the user left-clicks the tray icon or selects Quick Controls.</summary>
    public event EventHandler? QuickControlsRequested;
 
-   /// <summary>Raised when the user double-clicks the tray icon or selects Open Debug Window.</summary>
-   public event EventHandler? OpenDebugWindowRequested;
+   /// <summary>Raised when the user double-clicks the tray icon or selects Open PerfectCup.</summary>
+   public event EventHandler? OpenMainWindowRequested;
 
    /// <summary>Raised when the user selects Refresh Mug State from the tray menu.</summary>
    public event EventHandler? RefreshRequested;
@@ -222,7 +227,7 @@ public sealed partial class TrayIconManager : IDisposable
          }
          else if(mouseEvent == WmLButtonDblClk)
          {
-            OpenDebugWindowRequested?.Invoke(this, EventArgs.Empty);
+            OpenMainWindowRequested?.Invoke(this, EventArgs.Empty);
          }
          else if(mouseEvent is WmRButtonUp or WmContextMenu)
          {
@@ -258,7 +263,7 @@ public sealed partial class TrayIconManager : IDisposable
          AppendMenu(menu, MfString | MfGrayed, 0, _status.TooltipText);
          AppendMenu(menu, MfSeparator, 0, null);
          AppendMenu(menu, MfString, CmdQuickControls, "Quick Controls");
-         AppendMenu(menu, MfString, CmdOpenDebug, "Open Debug Window");
+         AppendMenu(menu, MfString, CmdOpenMain, "Open PerfectCup");
          AppendMenu(menu, MfSeparator, 0, null);
 
          if(_status.IsConnected)
@@ -269,7 +274,7 @@ public sealed partial class TrayIconManager : IDisposable
          }
          else
          {
-            AppendMenu(menu, MfString, CmdToggleConnection, "Scan & Connect");
+            AppendMenu(menu, MfString, CmdToggleConnection, "Scan && connect");
          }
 
          AppendMenu(menu, MfSeparator, 0, null);
@@ -285,8 +290,8 @@ public sealed partial class TrayIconManager : IDisposable
             case CmdQuickControls:
                QuickControlsRequested?.Invoke(this, EventArgs.Empty);
                break;
-            case CmdOpenDebug:
-               OpenDebugWindowRequested?.Invoke(this, EventArgs.Empty);
+            case CmdOpenMain:
+               OpenMainWindowRequested?.Invoke(this, EventArgs.Empty);
                break;
             case CmdRefresh:
                RefreshRequested?.Invoke(this, EventArgs.Empty);

@@ -51,7 +51,8 @@ public class TrayStatusFormatterTests
       Assert.Equal("131", heating.BadgeText);
       Assert.Equal(TrayStatusFormatter.HeatingAccentHex, heating.AccentHex);
       Assert.Contains("Desk Mug", heating.TooltipText, StringComparison.Ordinal);
-      Assert.Contains("82% Chg", heating.TooltipText, StringComparison.Ordinal);
+      Assert.Contains("82% on coaster", heating.TooltipText, StringComparison.Ordinal);
+      Assert.Contains("135.5°F", heating.TooltipText, StringComparison.Ordinal);
 
       TrayStatusInfo atTarget = TrayStatusFormatter.Build(
          ConnectionState.Connected,

@@ -28,6 +28,10 @@ internal sealed class ToastNotifier : IDisposable
    {
       ArgumentNullException.ThrowIfNull(trayFallback);
       _trayFallback = trayFallback;
+      if(TestDesktop.Requested is not null)
+      {
+         return;
+      }
 
       try
       {

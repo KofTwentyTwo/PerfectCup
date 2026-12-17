@@ -186,6 +186,12 @@ public sealed class EmberMugControllerTests : IDisposable
 
       await controller.AdjustTargetTemperatureAsync(0);
       await controller.AdjustTargetTemperatureAsync(1);
+      Assert.Equal("136.5°F", controller.TargetTempDisplay);
+      await controller.SetTargetTemperatureCelsiusAsync(62.5);
+      await controller.AdjustTargetTemperatureAsync(-1);
+      Assert.Equal("143.5°F", controller.TargetTempDisplay);
+      await controller.AdjustTargetTemperatureAsync(1);
+      Assert.Equal("144.5°F", controller.TargetTempDisplay);
       await controller.SetTemperatureUnitAsync(EmberTemperatureUnit.Celsius);
       Assert.Equal(EmberTemperatureUnit.Celsius, controller.TemperatureUnit);
       await controller.AdjustTargetTemperatureAsync(-1);

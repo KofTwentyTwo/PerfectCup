@@ -51,7 +51,7 @@ try
    }
    if($ArtifactKind -eq 'Portable')
    {
-      foreach($required in @($MainExe, 'App.xbf', 'MainWindow.xbf', 'PerfectCup.Windows.pri'))
+      foreach($required in @($MainExe, 'App.xbf', 'MainWindow.xbf', 'TrayFlyoutWindow.xbf', 'PerfectCup.Windows.pri'))
       {
          if(@($entries | Where-Object { $_ -ceq "current/$required" }).Count -ne 1)
          {

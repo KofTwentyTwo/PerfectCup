@@ -53,15 +53,18 @@ public sealed class MugDashboardStateTests
    public void FormattingHelpers_CoverUnitsBatteryLiquidFreshnessAndChart()
    {
       var preset = new TemperaturePreset { Name = "Coffee", TemperatureCelsius = 55.0 };
-      Assert.Contains("Coffee", MugDashboardState.FormatPresetLabel(preset, EmberTemperatureUnit.Fahrenheit), StringComparison.Ordinal);
+      Assert.Equal("Coffee · 131.0°F", MugDashboardState.FormatPresetLabel(preset, EmberTemperatureUnit.Fahrenheit));
       Assert.Contains("55", MugDashboardState.FormatPresetLabel(preset, EmberTemperatureUnit.Celsius), StringComparison.Ordinal);
 
-      Assert.Equal((120.0, 145.0, 1.0), MugDashboardState.GetTargetRange(EmberTemperatureUnit.Fahrenheit));
+      Assert.Equal((120.2, 145.4, 1.0), MugDashboardState.GetTargetRange(EmberTemperatureUnit.Fahrenheit));
       Assert.Equal((49.0, 63.0, 0.5), MugDashboardState.GetTargetRange(EmberTemperatureUnit.Celsius));
 
       Assert.Equal(131.0, MugDashboardState.TargetToDisplayValue(55.0, EmberTemperatureUnit.Fahrenheit));
       Assert.Equal(55.0, MugDashboardState.TargetToDisplayValue(0.0, EmberTemperatureUnit.Celsius));
-      Assert.Equal(57.2, MugDashboardState.DisplayValueToTargetCelsius(135.0, EmberTemperatureUnit.Fahrenheit));
+      Assert.Equal(57.22, MugDashboardState.DisplayValueToTargetCelsius(135.0, EmberTemperatureUnit.Fahrenheit));
+      Assert.Equal(144.5, MugDashboardState.TargetToDisplayValue(62.5, EmberTemperatureUnit.Fahrenheit));
+      Assert.Equal(62.5, MugDashboardState.DisplayValueToTargetCelsius(144.5, EmberTemperatureUnit.Fahrenheit));
+      Assert.Equal(145.4, MugDashboardState.TargetToDisplayValue(63, EmberTemperatureUnit.Fahrenheit));
       Assert.Equal(60.0, MugDashboardState.DisplayValueToTargetCelsius(60.0, EmberTemperatureUnit.Celsius));
 
       var battery = new EmberBatteryInfo(23, true, 43.0);

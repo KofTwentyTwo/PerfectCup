@@ -69,7 +69,7 @@ via `GiteaUpdateService` (`Velopack.Sources.GiteaSource`). `Directory.Build.prop
 
 4. Watch the **release** workflow on `git.kof22.com`, review and merge the automated Scoop
    bucket PR (`packaging/v0.1.0`), and verify the downloaded assets as described in the
-   [README](../README.md#verify-your-download).
+   [README](../README.md#download-and-install).
 5. Open a PR bumping `VersionPrefix` in `Directory.Build.props`.
 
 ## When something fails

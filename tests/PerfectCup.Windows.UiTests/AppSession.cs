@@ -4,6 +4,9 @@
  */
 
 using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 using FlaUI.Core;
 using FlaUI.Core.AutomationElements;
 using FlaUI.Core.Conditions;
@@ -31,14 +34,18 @@ public sealed class AppSession : IDisposable
 
 
    /// <summary>Launches the app against a fresh temporary data folder and waits for its main window.</summary>
-   public AppSession(bool showSplash = false)
+   public AppSession(bool showSplash = false, bool lightTheme = false)
    {
+      if(!TestDesktop.IsIsolated())
+      {
+         throw new InvalidOperationException("UI tests require a private desktop.");
+      }
       ExePath = ResolveExePath();
       DataDirectory = Path.Combine(Path.GetTempPath(), AppIdentity.Info.Id + "-uitests", Guid.NewGuid().ToString("N"));
       Directory.CreateDirectory(DataDirectory);
       File.WriteAllText(
           Path.Combine(DataDirectory, "settings.json"),
-          $$"""{ "ShowSplashScreen": {{(showSplash ? "true" : "false")}}, "CheckForUpdatesOnStartup": false, "AutoReconnect": false, "CloseToTray": false }""");
+          $$"""{ "Theme": "{{(lightTheme ? "Light" : "System")}}", "ShowSplashScreen": {{(showSplash ? "true" : "false")}}, "CheckForUpdatesOnStartup": false, "AutoReconnect": false, "CloseToTray": false }""");
 
       var startInfo = new ProcessStartInfo(ExePath) { WorkingDirectory = Path.GetDirectoryName(ExePath) ?? "" };
       startInfo.Environment[AppIdentity.Info.DataDirectoryVariable] = DataDirectory;
@@ -47,6 +54,7 @@ public sealed class AppSession : IDisposable
       try
       {
          App = Application.Launch(startInfo);
+         App.CloseTimeout = TimeSpan.FromSeconds(2);
          MainWindow = WaitForMainWindow();
       }
       catch
@@ -67,6 +75,74 @@ public sealed class AppSession : IDisposable
    public Application App { get; }
 
    public Window MainWindow { get; }
+
+
+
+   /// <summary>Optionally renders only the private test window's client area for visual review.</summary>
+   public void Capture(string name, AutomationElement? window = null)
+   {
+      if(Environment.GetEnvironmentVariable("PERFECTCUP_TEST_IMAGES") is not { Length: > 0 } directory)
+      {
+         return;
+      }
+
+      window ??= MainWindow;
+      if(!TestDesktop.IsIsolated() || window.Properties.ProcessId.Value != App.ProcessId)
+      {
+         throw new InvalidOperationException("Expected an isolated test window.");
+      }
+
+      Wait.UntilInputIsProcessed(TimeSpan.FromMilliseconds(500));
+      Directory.CreateDirectory(directory);
+      nint handle = window.Properties.NativeWindowHandle.Value;
+      nint oldContext = SetThreadDpiAwarenessContext(-4);
+      try
+      {
+         if(!GetClientRect(handle, out Rectangle rect))
+         {
+            throw new InvalidOperationException("Cannot measure test window.");
+         }
+
+         using var image = new Bitmap(rect.Width, rect.Height);
+         using(var graphics = Graphics.FromImage(image))
+         {
+            nint dc = graphics.GetHdc();
+            try
+            {
+               if(!PrintWindow(handle, dc, 3))
+               {
+                  throw new InvalidOperationException("Cannot render test window.");
+               }
+            }
+            finally
+            {
+               graphics.ReleaseHdc(dc);
+            }
+         }
+         image.Save(Path.Combine(directory, name + ".png"), ImageFormat.Png);
+      }
+      finally
+      {
+         _ = SetThreadDpiAwarenessContext(oldContext);
+      }
+   }
+
+
+
+   [DllImport("user32.dll")]
+   private static extern nint SetThreadDpiAwarenessContext(nint context);
+
+
+
+   [DllImport("user32.dll")]
+   [return: MarshalAs(UnmanagedType.Bool)]
+   private static extern bool PrintWindow(nint window, nint dc, uint flags);
+
+
+
+   [DllImport("user32.dll")]
+   [return: MarshalAs(UnmanagedType.Bool)]
+   private static extern bool GetClientRect(nint window, out Rectangle rect);
 
 
 
@@ -137,48 +213,27 @@ public sealed class AppSession : IDisposable
 
 
 
-   /// <summary>
-   /// Opens the header overflow menu (<c>MoreMenuButton</c>) and invokes the item
-   /// <paramref name="itemAutomationId"/>, optionally expanding a submenu first.
-   /// </summary>
-   public void InvokeOverflowMenuItem(string itemAutomationId, string? subMenuAutomationId = null)
+   /// <summary>Opens a native menu and invokes a command without sending input to the desktop.</summary>
+   public void InvokeMenuItem(string menuId, string itemId)
    {
-      MainWindow.SetForeground();
-      AutomationElement moreButton = WaitForElement("MoreMenuButton");
-      AutomationElement? item = null;
-      for(int attempt = 0; attempt < 4 && item is null; attempt++)
+      Expand(menuId);
+      ClickElement(itemId);
+   }
+
+
+
+   /// <summary>Expands a menu or selection list via UI Automation.</summary>
+   public void Expand(string automationId)
+   {
+      AutomationElement element = WaitForElement(automationId);
+      if(element.Patterns.ExpandCollapse.TryGetPattern(out IExpandCollapsePattern? pattern))
       {
-         Invoke(moreButton);
-         if(!string.IsNullOrEmpty(subMenuAutomationId))
-         {
-            AutomationElement? subMenu = Retry.WhileNull(
-               () => FindInApp(cf => cf.ByAutomationId(subMenuAutomationId)),
-               timeout: TimeSpan.FromSeconds(3),
-               interval: s_pollInterval,
-               ignoreException: true).Result;
-            if(subMenu is not null)
-            {
-               if(subMenu.Patterns.ExpandCollapse.TryGetPattern(out IExpandCollapsePattern? expandCollapse))
-               {
-                  expandCollapse.Expand();
-               }
-               else
-               {
-                  Invoke(subMenu);
-               }
-
-               Wait.UntilInputIsProcessed();
-            }
-         }
-
-         item = Retry.WhileNull(
-            () => FindInApp(cf => cf.ByAutomationId(itemAutomationId)),
-            timeout: TimeSpan.FromSeconds(3),
-            interval: s_pollInterval,
-            ignoreException: true).Result;
+         pattern.Expand();
       }
-
-      Invoke(item ?? throw new TimeoutException($"Overflow menu item '{itemAutomationId}' never appeared. (app exited: {App.HasExited})"));
+      else
+      {
+         Invoke(element);
+      }
    }
 
 
@@ -191,21 +246,6 @@ public sealed class AppSession : IDisposable
 
 
 
-   /// <summary>
-   /// Clicks with the real mouse. Needed where the handler throws: WinUI hands an
-   /// exception raised during a UIA Invoke back to the automation client instead of
-   /// raising Application.UnhandledException, which is what a user's click does.
-   /// </summary>
-   public void MouseClickElement(string automationId)
-   {
-      AutomationElement element = WaitForElement(automationId);
-      MainWindow.SetForeground();
-      element.Click();
-      Wait.UntilInputIsProcessed();
-   }
-
-
-
    /// <summary>Invokes the element carrying <paramref name="automationId"/> (a button, for example).</summary>
    public void ClickElement(string automationId) => Invoke(WaitForElement(automationId));
 
@@ -213,7 +253,7 @@ public sealed class AppSession : IDisposable
 
    /// <summary>
    /// Replaces the text of the element carrying <paramref name="automationId"/>: through the
-   /// UI Automation Value pattern (no focus needed), or by typing when the pattern is absent.
+   /// UI Automation Value pattern without focus.
    /// </summary>
    public void EnterText(string automationId, string text)
    {
@@ -224,15 +264,14 @@ public sealed class AppSession : IDisposable
       }
       else
       {
-         element.Focus();
-         Keyboard.Type(text);
+         throw new InvalidOperationException("Value pattern required.");
       }
       Wait.UntilInputIsProcessed();
    }
 
 
 
-   /// <summary>Invokes an element through UI Automation (Invoke or SelectionItem), falling back to a mouse click.</summary>
+   /// <summary>Invokes an element through UI Automation patterns only.</summary>
    private static void Invoke(AutomationElement element)
    {
       if(element.Patterns.Invoke.TryGetPattern(out IInvokePattern? invoke))
@@ -249,7 +288,7 @@ public sealed class AppSession : IDisposable
       }
       else
       {
-         element.Click();
+         throw new InvalidOperationException($"No automation pattern for {element.AutomationId}.");
       }
 
       Wait.UntilInputIsProcessed();
@@ -269,7 +308,9 @@ public sealed class AppSession : IDisposable
              }
              try
              {
-                return App.GetMainWindow(Automation, TimeSpan.FromMilliseconds(500));
+                return TopLevelWindows().FirstOrDefault(window =>
+                   string.Equals(window.Name, AppIdentity.Info.DisplayName, StringComparison.Ordinal)
+                   && window.BoundingRectangle.Width > 0)?.AsWindow();
              }
              catch
              {

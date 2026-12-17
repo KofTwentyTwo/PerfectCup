@@ -119,13 +119,13 @@ public static class TrayStatusFormatter
    {
       string label = string.IsNullOrWhiteSpace(mugName) ? "Ember Mug" : mugName;
       string tempPart = currentTempCelsius is { } current && liquidState is not (EmberLiquidState.Empty or EmberLiquidState.Standby)
-         ? EmberProtocolCodec.FormatTemperature(current, unit, includeDecimal: false)
+         ? EmberProtocolCodec.FormatTemperature(current, unit)
          : EmberProtocolCodec.FormatLiquidState(liquidState);
       string targetPart = targetTempCelsius is > 0
-         ? $" -> {EmberProtocolCodec.FormatTemperature(targetTempCelsius.Value, unit, includeDecimal: false)}"
+         ? $" -> {EmberProtocolCodec.FormatTemperature(targetTempCelsius.Value, unit)}"
          : " (Heater Off)";
       string batteryPart = battery is { } info
-         ? string.Create(CultureInfo.InvariantCulture, $" | {info.Percent}%{(info.OnChargingBase ? " Chg" : "")}")
+         ? string.Create(CultureInfo.InvariantCulture, $" | {info.Percent}%{(info.OnChargingBase ? " on coaster" : " on battery")}")
          : "";
       string full = $"PerfectCup - {label}: {tempPart}{targetPart}{batteryPart}";
       return full.Length <= 127 ? full : full[..127];

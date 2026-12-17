@@ -16,7 +16,7 @@ dotnet build PerfectCup.Windows.slnx -p:Platform=x64 -warnaserror
 dotnet test PerfectCup.Windows.slnx -p:Platform=x64 --no-build --filter "FullyQualifiedName!~UiTests" --settings coverage.runsettings --collect:"XPlat Code Coverage" --results-directory TestResults
 ./build/Assert-Coverage.ps1 -ResultsDirectory TestResults -Packages PerfectCup.Windows.Core,perfectcup-windows
 dotnet test tests/PerfectCup.Windows.Core.Tests --filter Category=Fuzz
-dotnet test tests/PerfectCup.Windows.UiTests --no-build      # launches the app on the desktop
+pwsh -NoProfile -File build/Invoke-IsolatedUiTests.ps1     # private Win32 desktop only
 dotnet format PerfectCup.Windows.slnx --verify-no-changes --severity warn --no-restore
 ```
 

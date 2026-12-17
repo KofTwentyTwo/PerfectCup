@@ -80,7 +80,7 @@ public static class MugDashboardState
    public static string FormatPresetLabel(TemperaturePreset preset, EmberTemperatureUnit unit)
    {
       ArgumentNullException.ThrowIfNull(preset);
-      string temp = EmberProtocolCodec.FormatTemperature(preset.TemperatureCelsius, unit, includeDecimal: false);
+      string temp = EmberProtocolCodec.FormatTemperature(preset.TemperatureCelsius, unit);
       return $"{preset.Name} · {temp}";
    }
 
@@ -89,7 +89,7 @@ public static class MugDashboardState
    /// <summary>Returns the bounded target temperature range and step size for the active display unit.</summary>
    public static (double Min, double Max, double Step) GetTargetRange(EmberTemperatureUnit unit)
       => unit == EmberTemperatureUnit.Fahrenheit
-         ? (120.0, 145.0, 1.0)
+         ? (120.2, 145.4, 1.0)
          : (TemperaturePreset.MinCelsius, TemperaturePreset.MaxCelsius, 0.5);
 
 
@@ -101,7 +101,7 @@ public static class MugDashboardState
          ? Math.Clamp(targetTempCelsius.Value, TemperaturePreset.MinCelsius, TemperaturePreset.MaxCelsius)
          : TemperaturePreset.DefaultCelsius;
       return unit == EmberTemperatureUnit.Fahrenheit
-         ? Math.Round(EmberProtocolCodec.CelsiusToFahrenheit(celsius), 0)
+         ? Math.Round(EmberProtocolCodec.CelsiusToFahrenheit(celsius), 1)
          : Math.Round(celsius, 1);
    }
 
@@ -113,7 +113,7 @@ public static class MugDashboardState
       double celsius = unit == EmberTemperatureUnit.Fahrenheit
          ? EmberProtocolCodec.FahrenheitToCelsius(displayValue)
          : displayValue;
-      return Math.Clamp(Math.Round(celsius, 1), TemperaturePreset.MinCelsius, TemperaturePreset.MaxCelsius);
+      return Math.Clamp(Math.Round(celsius, 2), TemperaturePreset.MinCelsius, TemperaturePreset.MaxCelsius);
    }
 
 

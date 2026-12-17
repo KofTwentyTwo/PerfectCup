@@ -27,6 +27,11 @@ public static class Program
    [STAThread]
    private static void Main(string[] args)
    {
+      if(TestDesktop.Requested is not null && !TestDesktop.IsIsolated())
+      {
+         return;
+      }
+
       VelopackApp.Build().Run();
       StartMinimized = args.Any(arg => string.Equals(arg, "--minimized", StringComparison.OrdinalIgnoreCase));
 

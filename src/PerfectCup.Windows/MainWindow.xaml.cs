@@ -5,7 +5,6 @@
 
 using System.ComponentModel;
 using System.Globalization;
-using KofTwentyTwo.AppKit.Settings;
 using KofTwentyTwo.AppKit.Updates;
 using KofTwentyTwo.AppKit.WinUI;
 using Microsoft.UI;
@@ -44,6 +43,8 @@ public sealed partial class MainWindow : Window, IDisposable
    private SimulatedEmberTransport? _simulatedTransport;
    private string _lastMugName = "";
    private bool _suppressTargetChange;
+   private bool _savingTarget;
+   private (ulong Address, EmberTemperatureUnit Unit, double? Celsius)? _displayedTarget;
    private bool _allowClose;
    private bool _disposed;
 
@@ -104,7 +105,7 @@ public sealed partial class MainWindow : Window, IDisposable
 
 
    /// <summary>Restores and focuses the main window (for example, when a second instance activates).</summary>
-   internal void BringToForeground() => ShowAndFocusDebugWindow();
+   internal void BringToForeground() => ShowAndFocusMainWindow();
 
 
 
@@ -114,10 +115,10 @@ public sealed partial class MainWindow : Window, IDisposable
       if(_trayFlyout is null)
       {
          _trayFlyout = new TrayFlyoutWindow(
-            _connections,
-            ShowAndFocusDebugWindow,
-            () => _ = ToggleSimulatedModeAsync(),
-            ExitApplication);
+            _controller,
+            () => ShowPage(NavHomeItem),
+            () => ShowPage(NavSettingsItem),
+            () => ShowPage(NavDevicesItem));
          _trayFlyout.ApplyTheme(_settings.ThemeKind);
       }
 
@@ -134,24 +135,7 @@ public sealed partial class MainWindow : Window, IDisposable
       this.SetMinimumSize(720, 540);
       this.SetAppIcon(AppIdentity.Info);
 
-      SplashToggle.IsChecked = _settings.ShowSplashScreen;
-      UpdateCheckToggle.IsChecked = _settings.CheckForUpdatesOnStartup;
-      CloseToTrayToggle.IsChecked = _settings.CloseToTray;
-      StartWithWindowsToggle.IsChecked = _settings.StartWithWindows;
-      AutoReconnectToggle.IsChecked = _settings.AutoReconnect;
-      MultipleMugsToggle.IsChecked = _settings.ConnectMultipleMugs;
-      NotificationsToggle.IsChecked = _settings.NotificationsEnabled;
-      BatteryMenu.IsEnabled = NotifyTargetToggle.IsEnabled = _settings.NotificationsEnabled;
-      NotifyTargetToggle.IsChecked = _settings.NotifyOnTargetReached;
-      (_settings.ThemeKind switch { AppTheme.Light => ThemeLight, AppTheme.Dark => ThemeDark, _ => ThemeSystem }).IsChecked = true;
-      (_settings.LowBatteryAlertThreshold switch
-      {
-         0 => LowBatteryOff,
-         5 => LowBattery5,
-         10 => LowBattery10,
-         20 => LowBattery20,
-         _ => LowBattery15,
-      }).IsChecked = true;
+      InitializePreferences();
 
       DiscoveredMugsList.ItemsSource = _controller.DiscoveredMugs;
       GattCharacteristicsList.ItemsSource = _controller.GattCharacteristics;
@@ -171,7 +155,7 @@ public sealed partial class MainWindow : Window, IDisposable
    private void WireTrayAndLifecycle()
    {
       _trayIcon.QuickControlsRequested += (_, _) => DispatcherQueue.TryEnqueue(() => GetOrCreateTrayFlyout().ToggleNearCursor());
-      _trayIcon.OpenDebugWindowRequested += (_, _) => DispatcherQueue.TryEnqueue(ShowAndFocusDebugWindow);
+      _trayIcon.OpenMainWindowRequested += (_, _) => DispatcherQueue.TryEnqueue(ShowAndFocusMainWindow);
       _trayIcon.RefreshRequested += (_, _) => DispatcherQueue.TryEnqueue(() => _ = _controller.RefreshAllCharacteristicsAsync());
       _trayIcon.HeaterOffRequested += (_, _) => DispatcherQueue.TryEnqueue(() => _ = _controller.SetTargetTemperatureCelsiusAsync(0));
       _trayIcon.ToggleConnectionRequested += (_, _) => DispatcherQueue.TryEnqueue(() => _ = HandleTrayToggleConnectionAsync());
@@ -214,7 +198,9 @@ public sealed partial class MainWindow : Window, IDisposable
 
 
    /// <summary>Creates a separate WinRT handle and notification stream for each mug.</summary>
-   private WinRtEmberBluetoothTransport CreatePhysicalTransport() => new(action => DispatcherQueue.TryEnqueue(() => action()));
+   private IEmberBluetoothTransport CreatePhysicalTransport() => TestDesktop.Requested is null
+      ? new WinRtEmberBluetoothTransport(action => DispatcherQueue.TryEnqueue(() => action()))
+      : new SimulatedEmberTransport();
 
 
 
@@ -263,6 +249,7 @@ public sealed partial class MainWindow : Window, IDisposable
       }
 
       ActiveMugBox.Visibility = ActiveMugBox.Items.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+      HeaderMugNameText.Visibility = ActiveMugBox.Items.Count > 1 ? Visibility.Collapsed : Visibility.Visible;
       ActiveMugBox.SelectedIndex = _controller.IsConnected ? 0 : -1;
    }
 
@@ -279,8 +266,17 @@ public sealed partial class MainWindow : Window, IDisposable
 
 
 
+   /// <summary>Navigate from quick controls to a specific page.</summary>
+   private void ShowPage(NavigationViewItem page)
+   {
+      MainNavView.SelectedItem = page;
+      ShowAndFocusMainWindow();
+   }
+
+
+
    /// <summary>Brings the window back from the system tray and activates it.</summary>
-   private void ShowAndFocusDebugWindow()
+   private void ShowAndFocusMainWindow()
    {
       AppWindow.Show();
       Activate();
@@ -310,7 +306,7 @@ public sealed partial class MainWindow : Window, IDisposable
       }
       else
       {
-         ShowAndFocusDebugWindow();
+         ShowAndFocusMainWindow();
          MainNavView.SelectedItem = NavDevicesItem;
          await _controller.StartScanAsync();
       }
@@ -326,7 +322,7 @@ public sealed partial class MainWindow : Window, IDisposable
    /// <summary>Switches between real Windows BLE and the built-in simulated Ember Mug 2 transport.</summary>
    private async Task ToggleSimulatedModeAsync()
    {
-      if(_controller.IsSimulated)
+      if(_controller.IsSimulated && TestDesktop.Requested is null)
       {
          _simulatedTransport = null;
          await _connections.SwitchTransportAsync(CreatePhysicalTransport());
@@ -378,7 +374,10 @@ public sealed partial class MainWindow : Window, IDisposable
       RefreshHeaderAndHome(connected);
       RefreshControlStates(connected);
       RebuildPresetButtons();
-      RebuildStateInspector();
+      if(DiagnosticsView.Visibility == Visibility.Visible)
+      {
+         RebuildStateInspector();
+      }
       HistoryChart.UpdateSamples(_controller.TelemetryHistory, _controller.TemperatureUnit);
    }
 
@@ -388,24 +387,19 @@ public sealed partial class MainWindow : Window, IDisposable
    private void RefreshHeaderAndHome(bool connected)
    {
       ConnectionDot.Fill = new SolidColorBrush(ParseColor(_controller.TrayStatus.AccentHex));
-      string mugName = connected ? _controller.ConsistentMugName : AppIdentity.Info.DisplayName;
-      HeaderMugNameText.Text = mugName;
-      HeaderSubtitleText.Text = connected
-         ? $"{_controller.ModelInfo.DisplayName} · {_controller.LastUpdatedDisplay}"
-         : $"{_controller.ConnectionState} · {_controller.LastUpdatedDisplay}";
-
+      HeaderMugNameText.Text = connected ? _controller.ConsistentMugName : "";
+      HeaderMugNameText.Visibility = ActiveMugBox.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+      HeaderSubtitleText.Text = connected ? "Connected" : _controller.ConnectionState.ToString();
       DisconnectedBannerCard.Visibility = connected ? Visibility.Collapsed : Visibility.Visible;
-
-      HomeMugTitleText.Text = connected ? _controller.ConsistentMugName : "No mug connected";
-      ModelHeroText.Text = connected
-         ? $"{_controller.ModelInfo.DisplayName} ({_controller.ModelInfo.ModelCode})"
-         : (_controller.SelectedMug is { } sel ? $"Selected: {sel.DisplayLabel}" : "Connect a mug from Devices or try the simulated demo mug");
 
       CurrentTempHeroText.Text = connected ? _controller.CurrentTempDisplay : "--";
       LiquidStateHeroText.Text = connected ? _controller.LiquidStateDisplay : _controller.ConnectionState.ToString();
       TargetTempHeroText.Text = connected ? _controller.TargetTempDisplay : "--";
-      HeaterStatusBadgeText.Text = $"Heater status: {_controller.HeaterStatusDisplay}";
-      HeaterOffButton.Content = _controller.HeaterActionLabel;
+      HeaterStatusBadgeText.Text = _controller.HeaterStatusDisplay;
+      HeaterStatusBadgeText.Visibility = !connected || string.Equals(HeaterStatusBadgeText.Text, LiquidStateHeroText.Text, StringComparison.Ordinal)
+         || string.Equals(HeaterStatusBadgeText.Text, TargetTempHeroText.Text, StringComparison.Ordinal)
+         ? Visibility.Collapsed : Visibility.Visible;
+      HeaterOffButton.Content = HeaterMenuItem.Text = _controller.HeaterActionLabel;
 
       BatteryChargeText.Text = _controller.BatteryChargeDisplay;
       BatteryCoasterText.Text = _controller.BatteryCoasterDisplay;
@@ -420,10 +414,12 @@ public sealed partial class MainWindow : Window, IDisposable
          ? ""
          : _controller.GuidedCalibrationMessage;
 
-      LiquidLevelHeroText.Text = connected ? _controller.LiquidSummaryDisplay : "--";
+      LiquidLevelHeroText.Text = connected && _controller.LiquidLevelPercent is { } fill ? $"{fill}%" : "--";
       LiquidLevelBar.Value = _controller.LiquidLevelPercent ?? 0;
 
-      StatusText.Text = _controller.StatusMessage;
+      StatusText.Text = connected && (string.Equals(_controller.StatusMessage, $"Connected to {_controller.ConsistentMugName}.", StringComparison.Ordinal)
+         || string.Equals(_controller.StatusMessage, $"Set target temperature to {_controller.TargetTempDisplay}.", StringComparison.Ordinal))
+         ? "" : _controller.StatusMessage;
       LastSyncText.Text = _controller.LastUpdatedDisplay;
    }
 
@@ -438,27 +434,17 @@ public sealed partial class MainWindow : Window, IDisposable
       ConnectButton.IsEnabled = _controller.SelectedMug is { } mug && (!connected || mug.BluetoothAddress != _controller.ConnectedAddress);
       DisconnectButton.IsEnabled = connected;
 
-      string demoLabel = _controller.IsSimulated ? "Switch to Real BLE" : "Connect Demo Mug";
+      string demoLabel = _controller.IsSimulated && TestDesktop.Requested is null ? "Switch to Real BLE" : "Connect Demo Mug";
       DemoMugButton.Content = demoLabel;
       DevicesDemoMugButton.Content = demoLabel;
       SimulateStepButton.IsEnabled = _controller.IsSimulated && connected;
 
-      _suppressTargetChange = true;
-      (double min, double max, double step) = MugDashboardState.GetTargetRange(_controller.TemperatureUnit);
-      TargetTempNumberBox.Minimum = min;
-      TargetTempNumberBox.Maximum = max;
-      TargetTempNumberBox.SmallChange = step;
-      TargetTempNumberBox.Value = MugDashboardState.TargetToDisplayValue(_controller.TargetTempCelsius, _controller.TemperatureUnit);
-      _suppressTargetChange = false;
-
-      TargetTempNumberBox.IsEnabled = connected;
-      ApplyTargetButton.IsEnabled = connected;
-      HeaterOffButton.IsEnabled = connected;
+      RefreshTargetEditor(connected);
+      HeaterOffButton.IsEnabled = HeaterMenuItem.IsEnabled = connected && !_savingTarget;
 
       UnitCelsiusButton.IsChecked = _controller.TemperatureUnit == EmberTemperatureUnit.Celsius;
       UnitFahrenheitButton.IsChecked = _controller.TemperatureUnit == EmberTemperatureUnit.Fahrenheit;
-      UnitCelsiusButton.IsEnabled = connected;
-      UnitFahrenheitButton.IsEnabled = connected;
+      UnitCelsiusButton.IsEnabled = UnitFahrenheitButton.IsEnabled = connected && !_savingTarget;
 
       bool calibrationActive = _controller.GuidedCalibrationState is GuidedCalibrationState.WaitingForPrep or GuidedCalibrationState.Running;
       StartCalibrationButton.IsEnabled = connected && !calibrationActive;
@@ -469,7 +455,7 @@ public sealed partial class MainWindow : Window, IDisposable
       RenameMugButton.IsEnabled = connected;
       SyncClockButton.IsEnabled = connected;
       ClaimUdskButton.IsEnabled = connected;
-      RefreshHeroButton.IsEnabled = connected;
+      RefreshHeroButton.IsEnabled = RefreshMenuItem.IsEnabled = connected;
       RawReadButton.IsEnabled = connected;
       RawWriteButton.IsEnabled = connected;
 
@@ -588,13 +574,12 @@ public sealed partial class MainWindow : Window, IDisposable
 
 
 
-   /// <summary>Saves settings and reports any persistence failure in the status bar.</summary>
+   /// <summary>Saves settings and reports persistence failures on the Settings page.</summary>
    private void SaveSettings()
    {
-      if(!AppIdentity.SettingsStore.Save(_settings))
-      {
-         StatusText.Text = "Could not save settings.";
-      }
+      SettingsFeedback.Text = AppIdentity.SettingsStore.Save(_settings)
+         ? "Changes are saved automatically."
+         : "Could not save settings. Check that your settings folder is writable.";
    }
 
 
@@ -631,18 +616,64 @@ public sealed partial class MainWindow : Window, IDisposable
 
 
 
-   /// <summary>Switches between Home, Devices, and Diagnostics views via <see cref="MainNavView"/>.</summary>
+   /// <summary>Shows one page and refreshes diagnostics only while visible.</summary>
    private void MainNavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
    {
       string tag = (args.SelectedItemContainer as NavigationViewItem)?.Tag as string ?? "Home";
       HomeView.Visibility = string.Equals(tag, "Home", StringComparison.Ordinal) ? Visibility.Visible : Visibility.Collapsed;
       DevicesView.Visibility = string.Equals(tag, "Devices", StringComparison.Ordinal) ? Visibility.Visible : Visibility.Collapsed;
+      SettingsView.Visibility = string.Equals(tag, "Settings", StringComparison.Ordinal) ? Visibility.Visible : Visibility.Collapsed;
+      StatusBar.Visibility = SettingsView.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
       DiagnosticsView.Visibility = string.Equals(tag, "Diagnostics", StringComparison.Ordinal) ? Visibility.Visible : Visibility.Collapsed;
+      if(DiagnosticsView.Visibility == Visibility.Visible)
+      {
+         RebuildStateInspector();
+      }
    }
 
 
 
-   /// <summary>Navigates to the Devices view from the header button.</summary>
+   /// <summary>Stack the LED and name editors when two columns would clip their controls.</summary>
+   private void Personalization_SizeChanged(object sender, SizeChangedEventArgs e)
+   {
+      bool narrow = e.NewSize.Width < 720;
+      Grid.SetRow(RenamePanel, narrow ? 1 : 0);
+      Grid.SetColumn(RenamePanel, narrow ? 0 : 1);
+      Grid.SetColumnSpan(RenamePanel, narrow ? 2 : 1);
+      Grid.SetColumnSpan(LedControls, narrow ? 2 : 1);
+   }
+
+
+
+   /// <summary>Stack telemetry below the controls at smaller window sizes.</summary>
+   private void Dashboard_SizeChanged(object sender, SizeChangedEventArgs e)
+   {
+      bool narrow = e.NewSize.Width < 900;
+      Grid.SetRow(TelemetryCards, narrow ? 1 : 0);
+      Grid.SetColumn(TelemetryCards, narrow ? 0 : 1);
+      TelemetryCards.Margin = new Thickness(0, narrow ? 16 : 0, 0, 0);
+      DashboardGrid.ColumnDefinitions[1].Width = narrow ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+      DashboardGrid.ColumnSpacing = narrow ? 0 : 16;
+   }
+
+
+
+   /// <summary>Open the preferences page from File.</summary>
+   private void OpenSettings_Click(object sender, RoutedEventArgs e) => MainNavView.SelectedItem = NavSettingsItem;
+
+
+
+   /// <summary>Return to the dashboard.</summary>
+   private void Home_Click(object sender, RoutedEventArgs e) => MainNavView.SelectedItem = NavHomeItem;
+
+
+
+   /// <summary>Open the device inspector.</summary>
+   private void Diagnostics_Click(object sender, RoutedEventArgs e) => MainNavView.SelectedItem = NavDiagnosticsItem;
+
+
+
+   /// <summary>Navigates to the Devices view from the Mug menu.</summary>
    private void ManageDevices_Click(object sender, RoutedEventArgs e) => MainNavView.SelectedItem = NavDevicesItem;
 
 
@@ -656,29 +687,87 @@ public sealed partial class MainWindow : Window, IDisposable
 
 
 
-   /// <summary>Applies a stepped value change from the bounded target NumberBox.</summary>
-   private void TargetTempNumberBox_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+   /// <summary>Only replace the draft when the mug, units or actual target change.</summary>
+   private void RefreshTargetEditor(bool connected)
    {
-      if(_suppressTargetChange || double.IsNaN(args.NewValue))
+      (ulong ConnectedAddress, EmberTemperatureUnit TemperatureUnit, double? TargetTempCelsius) state = (_controller.ConnectedAddress, _controller.TemperatureUnit, _controller.TargetTempCelsius);
+      if(_displayedTarget != state)
       {
-         return;
+         double? draft = _displayedTarget is { } previous && previous.Address == state.ConnectedAddress
+            && previous.Unit != state.TemperatureUnit && previous.Celsius == state.TargetTempCelsius
+            && ApplyTargetButton.IsEnabled
+            ? MugDashboardState.DisplayValueToTargetCelsius(TargetTempNumberBox.Value, previous.Unit)
+            : null;
+         _displayedTarget = state;
+         _suppressTargetChange = true;
+         (double min, double max, double step) = MugDashboardState.GetTargetRange(state.TemperatureUnit);
+         TargetTempNumberBox.Header = state.TemperatureUnit == EmberTemperatureUnit.Fahrenheit ? "Set target (°F)" : "Set target (°C)";
+         TargetTempNumberBox.Minimum = min;
+         TargetTempNumberBox.Maximum = max;
+         TargetTempNumberBox.SmallChange = step;
+         TargetTempNumberBox.Value = MugDashboardState.TargetToDisplayValue(draft ?? state.TargetTempCelsius, state.TemperatureUnit);
+         _suppressTargetChange = false;
+         TargetFeedback.Visibility = Visibility.Collapsed;
       }
 
-      // Apply button commits explicitly; inline validation keeps value bounded.
+      TargetTempNumberBox.IsEnabled = connected && !_savingTarget;
+      UpdateApplyButton();
    }
 
 
 
-   /// <summary>Writes the bounded target temperature entered in <see cref="TargetTempNumberBox"/>.</summary>
+   /// <summary>Allow a different target or a valid temperature to restart a stopped heater.</summary>
+   private void UpdateApplyButton()
+   {
+      double value = TargetTempNumberBox.Value;
+      double current = MugDashboardState.TargetToDisplayValue(_controller.TargetTempCelsius, _controller.TemperatureUnit);
+      ApplyTargetButton.IsEnabled = _controller.IsConnected && !_savingTarget && double.IsFinite(value)
+         && (!_controller.IsHeaterOn || Math.Abs(current - value) > 0.001);
+   }
+
+
+
+   /// <summary>Update the available action without sending a device command.</summary>
+   private void TargetTempNumberBox_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+   {
+      if(!_suppressTargetChange && ApplyTargetButton is not null)
+      {
+         TargetFeedback.Visibility = Visibility.Collapsed;
+         UpdateApplyButton();
+      }
+   }
+
+
+
+   /// <summary>Apply the draft to the current mug and report the outcome inline.</summary>
    private async void ApplyTarget_Click(object sender, RoutedEventArgs e)
    {
-      if(double.IsNaN(TargetTempNumberBox.Value))
+      if(!ApplyTargetButton.IsEnabled)
       {
          return;
       }
 
-      double celsius = MugDashboardState.DisplayValueToTargetCelsius(TargetTempNumberBox.Value, _controller.TemperatureUnit);
-      await _controller.SetTargetTemperatureCelsiusAsync(celsius);
+      EmberMugController mug = _controller;
+      ulong address = mug.ConnectedAddress;
+      double celsius = MugDashboardState.DisplayValueToTargetCelsius(TargetTempNumberBox.Value, mug.TemperatureUnit);
+      _savingTarget = true;
+      RefreshControlStates(true);
+      TargetFeedback.Text = "Applying target…";
+      TargetFeedback.Visibility = Visibility.Visible;
+      try
+      {
+         await mug.SetTargetTemperatureCelsiusAsync(celsius);
+         if(mug == _controller && mug.IsConnected && mug.ConnectedAddress == address)
+         {
+            TargetFeedback.Text = mug.LastWriteSucceeded ? $"Target set to {mug.TargetTempDisplay}." : "Could not apply the target. Try again.";
+            TargetFeedback.Visibility = Visibility.Visible;
+         }
+      }
+      finally
+      {
+         _savingTarget = false;
+         RefreshControlStates(_controller.IsConnected);
+      }
    }
 
 
@@ -927,115 +1016,8 @@ public sealed partial class MainWindow : Window, IDisposable
 
 
 
-   /// <summary>Updates the per-user Run registry value for Start with Windows and saves.</summary>
-   private void StartWithWindows_Click(object sender, RoutedEventArgs e)
-   {
-      bool desired = StartWithWindowsToggle.IsChecked;
-      if(!StartupRegistration.Apply(desired))
-      {
-         StartWithWindowsToggle.IsChecked = !desired;
-         StatusText.Text = "Could not update the Start with Windows registry entry.";
-         return;
-      }
-
-      _settings.StartWithWindows = desired;
-      SaveSettings();
-   }
-
-
-
-   /// <summary>Mutes all mug alerts without losing individual preferences.</summary>
-   private void Notifications_Click(object sender, RoutedEventArgs e)
-   {
-      _settings.NotificationsEnabled = NotificationsToggle.IsChecked;
-      BatteryMenu.IsEnabled = NotifyTargetToggle.IsEnabled = _settings.NotificationsEnabled;
-      SaveSettings();
-   }
-
-
-
-   /// <summary>Saves the target-temperature toast notification preference.</summary>
-   private void NotifyTarget_Click(object sender, RoutedEventArgs e)
-   {
-      _settings.NotifyOnTargetReached = NotifyTargetToggle.IsChecked;
-      SaveSettings();
-   }
-
-
-
-   /// <summary>Saves the selected low-battery notification threshold.</summary>
-   private void LowBatteryThreshold_Click(object sender, RoutedEventArgs e)
-   {
-      if(sender is FrameworkElement { Tag: string raw }
-         && int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int threshold))
-      {
-         _settings.LowBatteryAlertThreshold = threshold;
-         SaveSettings();
-      }
-   }
-
-
-
    /// <summary>Clears the live protocol event trace.</summary>
    private void ClearEvents_Click(object sender, RoutedEventArgs e) => _controller.ClearProtocolEvents();
-
-
-
-   /// <summary>Applies the chosen theme to both windows and saves it.</summary>
-   private void Theme_Click(object sender, RoutedEventArgs e)
-   {
-      _settings.Theme = (string)((FrameworkElement)sender).Tag;
-      WinUIShell.ApplyTheme(RootGrid, _settings.ThemeKind);
-      _trayFlyout?.ApplyTheme(_settings.ThemeKind);
-      SaveSettings();
-   }
-
-
-
-   /// <summary>Saves the startup splash screen preference.</summary>
-   private void Splash_Click(object sender, RoutedEventArgs e)
-   {
-      _settings.ShowSplashScreen = SplashToggle.IsChecked;
-      SaveSettings();
-   }
-
-
-
-   /// <summary>Saves the startup update check preference.</summary>
-   private void UpdateCheck_Click(object sender, RoutedEventArgs e)
-   {
-      _settings.CheckForUpdatesOnStartup = UpdateCheckToggle.IsChecked;
-      SaveSettings();
-   }
-
-
-
-   /// <summary>Saves the minimize-to-tray on close preference.</summary>
-   private void CloseToTray_Click(object sender, RoutedEventArgs e)
-   {
-      _settings.CloseToTray = CloseToTrayToggle.IsChecked;
-      SaveSettings();
-   }
-
-
-
-   /// <summary>Saves the auto-reconnect preference.</summary>
-   private async void AutoReconnect_Click(object sender, RoutedEventArgs e)
-   {
-      _settings.AutoReconnect = AutoReconnectToggle.IsChecked;
-      SaveSettings();
-      await _connections.PollAsync();
-   }
-
-
-
-   /// <summary>Applies the simultaneous connection policy immediately.</summary>
-   private async void MultipleMugs_Click(object sender, RoutedEventArgs e)
-   {
-      _settings.ConnectMultipleMugs = MultipleMugsToggle.IsChecked;
-      SaveSettings();
-      await _connections.PollAsync();
-   }
 
 
 
@@ -1050,5 +1032,28 @@ public sealed partial class MainWindow : Window, IDisposable
 
 
    /// <summary>Shows the About dialog.</summary>
-   private async void About_Click(object sender, RoutedEventArgs e) => await AboutDialog.ShowAsync(AppIdentity.Info, Content.XamlRoot);
+   private async void About_Click(object sender, RoutedEventArgs e)
+   {
+      var dialog = new AboutDialog(AppIdentity.Info)
+      {
+         XamlRoot = Content.XamlRoot,
+         SecondaryButtonText = "Copy version",
+      };
+      dialog.SecondaryButtonClick += (_, args) =>
+      {
+         args.Cancel = true;
+         var package = new DataPackage();
+         package.SetText($"{AppIdentity.Info.DisplayName} {KofTwentyTwo.AppKit.BuildVersion.Describe(typeof(MainWindow).Assembly)}");
+         try
+         {
+            Clipboard.SetContent(package);
+            dialog.SecondaryButtonText = "Version copied";
+         }
+         catch(System.Runtime.InteropServices.COMException)
+         {
+            dialog.SecondaryButtonText = "Retry copy";
+         }
+      };
+      await DialogGuard.ShowAsync(dialog);
+   }
 }

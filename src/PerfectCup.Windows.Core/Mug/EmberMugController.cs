@@ -823,16 +823,9 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
 
       int sign = Math.Sign(direction);
       double baseline = TargetTempCelsius is > 0 ? TargetTempCelsius.Value : 55.0;
-      double nextCelsius;
-      if(TemperatureUnit == EmberTemperatureUnit.Fahrenheit)
-      {
-         double currentF = Math.Round(EmberProtocolCodec.CelsiusToFahrenheit(baseline), MidpointRounding.AwayFromZero);
-         nextCelsius = EmberProtocolCodec.FahrenheitToCelsius(currentF + sign);
-      }
-      else
-      {
-         nextCelsius = Math.Round((baseline + (sign * 0.5)) * 2.0, MidpointRounding.AwayFromZero) / 2.0;
-      }
+      double nextCelsius = TemperatureUnit == EmberTemperatureUnit.Fahrenheit
+         ? EmberProtocolCodec.FahrenheitToCelsius(MugDashboardState.TargetToDisplayValue(baseline, TemperatureUnit) + sign)
+         : baseline + (sign * 0.5);
 
       await SetTargetTemperatureCelsiusAsync(nextCelsius, cancellationToken);
    }
