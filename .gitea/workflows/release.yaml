@@ -75,7 +75,11 @@ jobs:
         VERSION="${GITHUB_REF_NAME#v}"
         (cd apple && swift test)
         (cd macos && swift test)
-        RELEASE_BUNDLE_ID=com.kof22.PerfectCup bash macos/scripts/mac-package.sh build "$VERSION"
+        RELEASE_BUNDLE_ID=com.kof22.PerfectCup \
+          DEVELOPER_ID_APPLICATION="${{ vars.APPLE_DEVELOPER_ID_APPLICATION }}" \
+          bash macos/scripts/mac-package.sh build "$VERSION"
         APP_PATH="$(find "$PWD/out" -maxdepth 2 -name PerfectCup.app -print -quit)"
-        bash macos/scripts/mac-package.sh dmg "$APP_PATH" "$PWD/out/PerfectCup-${VERSION}-macos-arm64.dmg"
+        DEVELOPER_ID_APPLICATION="${{ vars.APPLE_DEVELOPER_ID_APPLICATION }}" \
+          NOTARYTOOL_PROFILE="${{ vars.APPLE_NOTARYTOOL_PROFILE }}" \
+          bash macos/scripts/mac-package.sh dmg "$APP_PATH" "$PWD/out/PerfectCup-${VERSION}-macos-arm64.dmg"
         bash ios/scripts/ios-archive.sh "$VERSION" "${GITHUB_RUN_NUMBER:-1}"

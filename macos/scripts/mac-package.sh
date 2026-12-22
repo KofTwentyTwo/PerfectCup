@@ -20,6 +20,11 @@ inspect() {
    [[ -x "$binary" ]] || fail "Incomplete app bundle"
    [[ $(lipo -archs "$binary") == arm64 ]] || fail "Expected Apple silicon binary"
    otool -L "$binary" | awk 'NR > 1 && $1 !~ /^\/(System\/Library|usr\/lib)\// {print; bad=1} END {exit bad}'
+   codesign --verify --deep --strict --verbose=2 "$app"
+   local cs_details
+   cs_details=$(codesign -dv --verbose=4 "$app" 2>&1)
+   grep -Fxq "Identifier=$expected_id" <<< "$cs_details" || fail "Unexpected codesign Identifier"
+   grep -q '^Info\.plist entries=' <<< "$cs_details" || fail "Info.plist is not bound to code signature"
 }
 
 case "${1:-}" in
@@ -39,6 +44,18 @@ case "${1:-}" in
       # Preview builds use a separate identifier unless RELEASE_BUNDLE_ID is set.
       bundle_id="${RELEASE_BUNDLE_ID:-com.kof22.PerfectCup.preview}"
       plutil -replace CFBundleIdentifier -string "$bundle_id" "$app/Contents/Info.plist"
+      entitlements="$MAC_DIR/Resources/PerfectCup.entitlements"
+      if [[ -n "${DEVELOPER_ID_APPLICATION:-}" ]]; then
+         codesign --force --deep --options runtime --timestamp \
+            --entitlements "$entitlements" \
+            --sign "$DEVELOPER_ID_APPLICATION" \
+            "$app"
+      else
+         codesign --force --deep \
+            --entitlements "$entitlements" \
+            --sign - \
+            "$app"
+      fi
       inspect "$app" "$bundle_id"
       printf 'Built macOS bundle: %s\n' "$app"
       ;;
@@ -52,6 +69,13 @@ case "${1:-}" in
       cp -R "$app" "$stage/PerfectCup.app"
       ln -s /Applications "$stage/Applications"
       hdiutil create -volname "PerfectCup" -srcfolder "$stage" -ov -format UDZO "$dmg"
+      if [[ -n "${DEVELOPER_ID_APPLICATION:-}" ]]; then
+         codesign --force --timestamp --sign "$DEVELOPER_ID_APPLICATION" "$dmg"
+      fi
+      if [[ -n "${NOTARYTOOL_PROFILE:-}" ]]; then
+         xcrun notarytool submit "$dmg" --keychain-profile "$NOTARYTOOL_PROFILE" --wait
+         xcrun stapler staple "$dmg"
+      fi
       shasum -a 256 "$dmg"
       ;;
    verify)
