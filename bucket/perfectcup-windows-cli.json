@@ -1,25 +1,25 @@
 {
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Monitor and control your Ember Bluetooth coffee mug from the Windows desktop. (command-line edition)",
-  "homepage": "https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows",
+  "homepage": "https://git.kof22.com/KofTwentyTwo/PerfectCup",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "hash": "77fbb98a98a0d0a0173b74a128ce1289dc0ef136ecaf2a0231c0a3b0430aba86",
-      "url": "https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/releases/download/v0.3.0/perfectcup-windows-cli-win-x64-0.3.0.zip"
+      "hash": "0fb3cd56376b8063dc51bef3fb9853cde5b5aebe771637e34e0343f1c4dd68e4",
+      "url": "https://git.kof22.com/KofTwentyTwo/PerfectCup/releases/download/v0.4.0/perfectcup-windows-cli-win-x64-0.4.0.zip"
     }
   },
-  "notes": "Issues, comments, and support: https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/issues",
+  "notes": "Issues, comments, and support: https://git.kof22.com/KofTwentyTwo/PerfectCup/issues",
   "bin": "perfectcup-windows.exe",
   "checkver": {
-    "url": "https://git.kof22.com/api/v1/repos/KofTwentyTwo/PerfectCup.Windows/releases/latest",
+    "url": "https://git.kof22.com/api/v1/repos/KofTwentyTwo/PerfectCup/releases/latest",
     "jsonpath": "$.tag_name",
     "regex": "v([\\d.]+)"
   },
   "autoupdate": {
     "architecture": {
       "64bit": {
-        "url": "https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/releases/download/v$version/perfectcup-windows-cli-win-x64-$version.zip",
+        "url": "https://git.kof22.com/KofTwentyTwo/PerfectCup/releases/download/v$version/perfectcup-windows-cli-win-x64-$version.zip",
         "hash": {
           "url": "$baseurl/SHA256SUMS"
         }
