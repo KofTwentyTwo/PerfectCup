@@ -11,7 +11,7 @@ valid signature.
 #>
 [CmdletBinding()]
 param(
-   [string]$WorkflowPath = (Join-Path $PSScriptRoot '../.gitea/workflows/release.yaml'),
+   [string]$WorkflowPath = (Join-Path $PSScriptRoot '../../.gitea/workflows/release.yaml'),
    [switch]$RequireClientSecret
 )
 

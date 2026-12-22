@@ -486,3 +486,13 @@ $RECYCLE.BIN/
 
 # Default Pester CI report from local runs.
 testResults.xml
+
+# Apple / SwiftPM / Xcode build outputs
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcarchive
+*.ipa
+*.dmg
+out/

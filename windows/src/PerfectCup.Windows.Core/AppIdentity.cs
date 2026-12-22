@@ -25,7 +25,7 @@ public static class AppIdentity
       DisplayName = "PerfectCup",
       Tagline = "Ember Bluetooth mug monitor and controls for Windows",
       Description = "Monitor and control your Ember Bluetooth coffee mug from the Windows desktop.",
-      RepositoryUrl = new Uri("https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows"),
+      RepositoryUrl = new Uri("https://git.kof22.com/KofTwentyTwo/PerfectCup"),
       Author = "James Maes",
       Copyright = "Copyright (c) 2026 James Maes",
       // Keep the gradient in step with the mark (regenerate both with AppKit's BrandTool).

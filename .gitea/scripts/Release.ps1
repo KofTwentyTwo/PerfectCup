@@ -164,7 +164,7 @@ $channel = if($prerelease) { 'dev' } else { 'stable' }
 $appId = if($prerelease) { 'perfectcup-windows-dev' } else { 'perfectcup-windows' }
 
 # Fail closed before building: every Azure Artifact Signing input and caller rule must pass.
-pwsh -NoProfile -File ./build/Assert-ReleaseSigning.ps1 -RequireClientSecret
+pwsh -NoProfile -File ./windows/build/Assert-ReleaseSigning.ps1 -RequireClientSecret
 if([string]::IsNullOrWhiteSpace($env:TOKEN))
 {
    throw 'Missing repository job token for Gitea release publication.'
@@ -185,23 +185,31 @@ git merge-base --is-ancestor $env:GITHUB_SHA origin/main
 Write-Output "OK: $tag is contained in main."
 
 # Re-run full CI gates in Release configuration before publishing (K22-CI-31).
-dotnet restore PerfectCup.Windows.slnx -p:Platform=x64 --locked-mode
-dotnet build PerfectCup.Windows.slnx -c Release -p:Platform=x64 "-p:Version=$version" -warnaserror --no-restore
-dotnet build src/PerfectCup.Windows/PerfectCup.Windows.csproj -c Release -p:Platform=x64 "-p:Version=$version" -warnaserror --no-restore
-# dotnet format evaluates Debug by default; generate Debug WinUI XAML code-behind so IDE0051 sees XAML event handlers.
-dotnet build src/PerfectCup.Windows/PerfectCup.Windows.csproj -c Debug -p:Platform=x64 -warnaserror --no-restore
-$env:Platform = 'x64'
-dotnet format PerfectCup.Windows.slnx --verify-no-changes --severity warn --no-restore
-Remove-Item Env:Platform
-
-if(Test-Path TestResults)
+Push-Location windows
+try
 {
-   Remove-Item TestResults -Recurse -Force
+   dotnet restore PerfectCup.Windows.slnx -p:Platform=x64 --locked-mode
+   dotnet build PerfectCup.Windows.slnx -c Release -p:Platform=x64 "-p:Version=$version" -warnaserror --no-restore
+   dotnet build src/PerfectCup.Windows/PerfectCup.Windows.csproj -c Release -p:Platform=x64 "-p:Version=$version" -warnaserror --no-restore
+   # dotnet format evaluates Debug by default; generate Debug WinUI XAML code-behind so IDE0051 sees XAML event handlers.
+   dotnet build src/PerfectCup.Windows/PerfectCup.Windows.csproj -c Debug -p:Platform=x64 -warnaserror --no-restore
+   $env:Platform = 'x64'
+   dotnet format PerfectCup.Windows.slnx --verify-no-changes --severity warn --no-restore
+   Remove-Item Env:Platform
+
+   if(Test-Path TestResults)
+   {
+      Remove-Item TestResults -Recurse -Force
+   }
+   dotnet test tests/PerfectCup.Windows.Core.Tests -c Release --no-build --settings coverage.runsettings --collect:'XPlat Code Coverage' --results-directory TestResults
+   dotnet test tests/PerfectCup.Windows.Cli.Tests -c Release --no-build --settings coverage.runsettings --collect:'XPlat Code Coverage' --results-directory TestResults
+   pwsh -NoProfile -File ./build/Assert-Coverage.ps1 -ResultsDirectory TestResults -Packages 'PerfectCup.Windows.Core,perfectcup-windows'
+   dotnet test tests/PerfectCup.Windows.Core.Tests -c Release --no-build --filter Category=Fuzz
 }
-dotnet test tests/PerfectCup.Windows.Core.Tests -c Release --no-build --settings coverage.runsettings --collect:'XPlat Code Coverage' --results-directory TestResults
-dotnet test tests/PerfectCup.Windows.Cli.Tests -c Release --no-build --settings coverage.runsettings --collect:'XPlat Code Coverage' --results-directory TestResults
-pwsh -NoProfile -File ./build/Assert-Coverage.ps1 -ResultsDirectory TestResults -Packages 'PerfectCup.Windows.Core,perfectcup-windows'
-dotnet test tests/PerfectCup.Windows.Core.Tests -c Release --no-build --filter Category=Fuzz
+finally
+{
+   Pop-Location
+}
 
 # Re-run PowerShell tooling gates (PSScriptAnalyzer 1.25.0 + Pester 5.7.1) for K22-CI-31 parity.
 $runnerTemp = if($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
@@ -211,7 +219,7 @@ Save-PSResource -Name PSScriptAnalyzer -Version 1.25.0 -Repository PSGallery -Tr
 Save-PSResource -Name Pester -Version 5.7.1 -Repository PSGallery -TrustRepository -Path $psModules
 Import-Module (Join-Path $psModules 'PSScriptAnalyzer/1.25.0/PSScriptAnalyzer.psd1')
 Import-Module (Join-Path $psModules 'Pester/5.7.1/Pester.psd1')
-foreach($scriptFile in Get-ChildItem -LiteralPath build, .gitea/scripts -Recurse -File | Where-Object Extension -In '.ps1', '.psm1', '.psd1')
+foreach($scriptFile in Get-ChildItem -LiteralPath windows/build, .gitea/scripts, tools -Recurse -File -ErrorAction SilentlyContinue | Where-Object Extension -In '.ps1', '.psm1', '.psd1')
 {
    $findings = @(
       Invoke-ScriptAnalyzer -Path $scriptFile.FullName -Settings ./PSScriptAnalyzerSettings.psd1 -IncludeRule PSUseCorrectCasing
@@ -225,7 +233,7 @@ foreach($scriptFile in Get-ChildItem -LiteralPath build, .gitea/scripts -Recurse
 }
 $PSNativeCommandUseErrorActionPreference = $false
 $pesterConfig = New-PesterConfiguration
-$pesterConfig.Run.Path = @('build/Assert-Coverage.Tests.ps1', 'build/ReleaseSigning.Tests.ps1', 'build/Distribution.Tests.ps1')
+$pesterConfig.Run.Path = @('windows/build/Assert-Coverage.Tests.ps1', 'windows/build/ReleaseSigning.Tests.ps1', 'windows/build/Distribution.Tests.ps1')
 $pesterConfig.Run.PassThru = $true
 if((Invoke-Pester -Configuration $pesterConfig).Result -ne 'Passed')
 {
@@ -238,8 +246,8 @@ if(Test-Path publish)
 {
    Remove-Item publish -Recurse -Force
 }
-dotnet publish src/PerfectCup.Windows/PerfectCup.Windows.csproj -c Release -p:Platform=x64 -r win-x64 --self-contained "-p:Version=$version" -p:RestoreLockedMode=true -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:PublishTrimmed=false -o publish/app
-dotnet publish src/PerfectCup.Windows.Cli/PerfectCup.Windows.Cli.csproj -c Release -r win-x64 --self-contained "-p:Version=$version" -p:RestoreLockedMode=true -o publish/cli
+dotnet publish windows/src/PerfectCup.Windows/PerfectCup.Windows.csproj -c Release -p:Platform=x64 -r win-x64 --self-contained "-p:Version=$version" -p:RestoreLockedMode=true -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:PublishTrimmed=false -o publish/app
+dotnet publish windows/src/PerfectCup.Windows.Cli/PerfectCup.Windows.Cli.csproj -c Release -r win-x64 --self-contained "-p:Version=$version" -p:RestoreLockedMode=true -o publish/cli
 
 # A successful Windows App SDK publish can omit the compiled XAML. Fail before signing.
 $requiredResources = @('App.xbf', 'MainWindow.xbf', 'TrayFlyoutWindow.xbf', 'PerfectCup.Windows.pri')
@@ -326,7 +334,7 @@ $signTemplate.Replace('@@TOOL@@', $signtool.FullName).Replace('@@DLIB@@', $dlib.
 $exclude = '(?i)[\\/](?!(?:Squirrel\.exe|.*_ExecutionStub\.exe)$)[^\\/]+$'
 $env:VELOPACK_TEMP = Join-Path $tools 'k22-velopack'
 $env:VPK_MSI = 'true'
-& $vpkExe pack --runtime win-x64 --packId $appId --packTitle PerfectCup --packAuthors "James Maes" --packVersion $version --packDir publish/app --mainExe PerfectCup.Windows.exe --channel $channel --icon src/PerfectCup.Windows/Assets/Brand/app.ico --outputDir Releases --instLocation PerUser --signTemplate "pwsh -NoProfile -NonInteractive -File `"$signOne`" `"{{file}}`"" --signExclude $exclude
+& $vpkExe pack --runtime win-x64 --packId $appId --packTitle PerfectCup --packAuthors "James Maes" --packVersion $version --packDir publish/app --mainExe PerfectCup.Windows.exe --channel $channel --icon windows/src/PerfectCup.Windows/Assets/Brand/app.ico --outputDir Releases --instLocation PerUser --signTemplate "pwsh -NoProfile -NonInteractive -File `"$signOne`" `"{{file}}`"" --signExclude $exclude
 Remove-Item Env:AZURE_CLIENT_SECRET
 
 if(Test-Path release)
@@ -411,13 +419,13 @@ foreach($binary in $shippedOwned)
 }
 
 # Bind one CycloneDX inventory to each application artifact, including the bundled CLI.
-$cliDeps = Get-ChildItem -LiteralPath 'src/PerfectCup.Windows.Cli/bin/Release' -Recurse -Filter 'perfectcup-windows.deps.json' |
+$cliDeps = Get-ChildItem -LiteralPath 'windows/src/PerfectCup.Windows.Cli/bin/Release' -Recurse -Filter 'perfectcup-windows.deps.json' |
    Where-Object { $_.Directory.Name -eq 'win-x64' } | Select-Object -First 1
 foreach($artifact in @(Get-ChildItem -LiteralPath release -File | Where-Object Extension -In '.exe', '.msi', '.zip', '.nupkg'))
 {
    $isCli = $artifact.Name -eq $cliZipName
    $depsFile = if($isCli) { $cliDeps.FullName } else { 'publish/app/PerfectCup.Windows.deps.json' }
-   & ./build/New-ReleaseInventory.ps1 -Artifact $artifact.FullName -Dependencies $depsFile -Version $version -IncludeVelopack:(!$isCli)
+   & ./windows/build/New-ReleaseInventory.ps1 -Artifact $artifact.FullName -Dependencies $depsFile -Version $version -IncludeVelopack:(!$isCli)
 }
 
 # Write SHA256SUMS over every asset and publish immutable draft-then-publish Gitea release.
@@ -440,11 +448,11 @@ Download **$($setup.Name)** for a per-user install on Windows 10 or 11 (x64). Op
 - See the same fractional target in Home and the tray. Refreshing the mug keeps your unfinished edit.
 - Use **Help > About PerfectCup** to copy the version without sharing mug details.
 
-[Release checklist](https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/issues/4)
+[Release notes and issues](https://git.kof22.com/KofTwentyTwo/PerfectCup/issues)
 
-The MSI, portable ZIP and standalone CLI are alternative downloads. The update package and JSON feed are for automatic updates. Verify SHA-256 hashes against SHA256SUMS and check the installer signature before installing.
+The MSI, portable ZIP, standalone CLI, and Apple downloads are attached to this release. The update package and JSON feed are for automatic Windows updates. Verify SHA-256 hashes against SHA256SUMS and check the installer signature before installing.
 "@
-$draftBody = @{ tag_name = $tag; name = "PerfectCup for Windows $version"; body = $notes; prerelease = $prerelease; draft = $true } | ConvertTo-Json
+$draftBody = @{ tag_name = $tag; name = "PerfectCup $version"; body = $notes; prerelease = $prerelease; draft = $true } | ConvertTo-Json
 $created = Invoke-RestMethod -Method Post -Headers $headers -ContentType 'application/json' -Body $draftBody "$api/releases"
 foreach($filePath in @($releaseFiles.FullName) + @($sumsPath))
 {
@@ -458,8 +466,8 @@ Write-Output "Published signed $tag to $($created.html_url)"
 if(-not $prerelease)
 {
    $serverHost = ([Uri]::new($env:GITHUB_SERVER_URL)).GetLeftPart([UriPartial]::Authority)
-   pwsh -NoProfile -File ./build/New-DistributionManifests.ps1 -Version $version -ArtifactKind Portable -ArtifactPath $portableZip.FullName -Repository $env:GITHUB_REPOSITORY -HomepageHost $serverHost -DownloadHost $serverHost
-   pwsh -NoProfile -File ./build/New-DistributionManifests.ps1 -Version $version -ArtifactKind Cli -ArtifactPath (Join-Path release $cliZipName) -Repository $env:GITHUB_REPOSITORY -HomepageHost $serverHost -DownloadHost $serverHost
+   pwsh -NoProfile -File ./windows/build/New-DistributionManifests.ps1 -Version $version -ArtifactKind Portable -ArtifactPath $portableZip.FullName -Repository $env:GITHUB_REPOSITORY -HomepageHost $serverHost -DownloadHost $serverHost
+   pwsh -NoProfile -File ./windows/build/New-DistributionManifests.ps1 -Version $version -ArtifactKind Cli -ArtifactPath (Join-Path release $cliZipName) -Repository $env:GITHUB_REPOSITORY -HomepageHost $serverHost -DownloadHost $serverHost
    if(Get-Command choco -ErrorAction SilentlyContinue)
    {
       foreach($spec in Get-ChildItem -LiteralPath artifacts/distribution/chocolatey -Recurse -Filter '*.nuspec')

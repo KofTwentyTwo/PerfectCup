@@ -19,7 +19,7 @@ public class AppIdentityTests
       Assert.Equal("perfectcup-windows", AppIdentity.Info.Id);
       Assert.Equal("PerfectCup", AppIdentity.Info.DisplayName);
       Assert.EndsWith("_DATA_DIR", AppIdentity.Info.DataDirectoryVariable, StringComparison.Ordinal);
-      Assert.Equal("https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows", AppIdentity.Info.RepositoryUrl?.ToString());
+      Assert.Equal("https://git.kof22.com/KofTwentyTwo/PerfectCup", AppIdentity.Info.RepositoryUrl?.ToString());
       Assert.NotEmpty(AppIdentity.Info.Attributions);
    }
 

@@ -41,7 +41,7 @@ jobs:
 
 Describe 'Release publication' {
    It 'uses the repository job token instead of package credentials' {
-      $workflow = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../.gitea/workflows/release.yaml') -Raw
+      $workflow = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../.gitea/workflows/release.yaml') -Raw
       $workflow | Should -Match ([regex]::Escape('TOKEN: ${{ github.token }}'))
       $workflow | Should -Not -Match 'PACKAGES_TOKEN'
       $workflow | Should -Match 'contents: write'

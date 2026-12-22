@@ -42,15 +42,15 @@ Describe 'PerfectCup distribution manifest generation' `
    {
       & $script:Generator -Version 1.2.3 -ArtifactPath $script:Artifact -ArtifactKind Cli -DisplayName 'PerfectCup & Mug' -OutputDirectory $script:Output
       $manifest = Get-Content "$script:Output/bucket/perfectcup-windows-cli.json" -Raw | ConvertFrom-Json
-      $manifest.homepage | Should -Be 'https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows'
+      $manifest.homepage | Should -Be 'https://git.kof22.com/KofTwentyTwo/PerfectCup'
       $manifest.architecture.'64bit'.hash | Should -Be (Get-FileHash $script:Artifact -Algorithm SHA256).Hash.ToLowerInvariant()
-      $manifest.architecture.'64bit'.url | Should -Be 'https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/releases/download/v1.2.3/perfectcup-windows-cli-win-x64-1.2.3.zip'
-      $manifest.checkver.url | Should -Be 'https://git.kof22.com/api/v1/repos/KofTwentyTwo/PerfectCup.Windows/releases/latest'
+      $manifest.architecture.'64bit'.url | Should -Be 'https://git.kof22.com/KofTwentyTwo/PerfectCup/releases/download/v1.2.3/perfectcup-windows-cli-win-x64-1.2.3.zip'
+      $manifest.checkver.url | Should -Be 'https://git.kof22.com/api/v1/repos/KofTwentyTwo/PerfectCup/releases/latest'
       $manifest.bin | Should -Be 'perfectcup-windows.exe'
       $spec = [xml](Get-Content "$script:Output/chocolatey/perfectcup-windows-cli/perfectcup-windows-cli.nuspec" -Raw)
       $spec.package.metadata.title | Should -Be 'PerfectCup & Mug CLI'
       $spec.package.metadata.id | Should -Be 'perfectcup-windows-cli'
-      $spec.package.metadata.bugTrackerUrl | Should -Be 'https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows/issues'
+      $spec.package.metadata.bugTrackerUrl | Should -Be 'https://git.kof22.com/KofTwentyTwo/PerfectCup/issues'
       Test-Path "$script:Output/chocolatey/perfectcup-windows-cli/tools/LICENSE.txt" | Should -BeTrue
    }
 

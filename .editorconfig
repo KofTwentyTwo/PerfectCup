@@ -192,7 +192,7 @@ dotnet_diagnostic.MA0049.severity = none
 [**/{Generated,obj}/**.cs]
 generated_code = true
 
-[{tests,test}/**.cs]
+[**/{tests,test}/**.cs]
 # xUnit's Method_Scenario_Expectation names use underscores by convention.
 dotnet_diagnostic.CA1707.severity = none
 # Inline arrays keep test data at the assertion; each test runs once.
@@ -202,7 +202,7 @@ dotnet_diagnostic.CS1591.severity = none
 # MA0048 (one type per file): a test file groups the test classes and fakes of one feature.
 dotnet_diagnostic.MA0048.severity = none
 
-[src/PerfectCup.Windows/**.cs]
+[windows/src/PerfectCup.Windows/**.cs]
 # CA1822: XAML event handlers and x:Bind targets must be instance members; the XAML
 # compiler generates instance calls (this.Handler) for them.
 dotnet_diagnostic.CA1822.severity = none

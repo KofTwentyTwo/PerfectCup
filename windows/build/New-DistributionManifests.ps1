@@ -16,7 +16,7 @@ param(
    [Parameter(Mandatory)] [ValidatePattern('^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$')] [string] $Version,
    [Parameter(Mandatory)] [string] $ArtifactPath,
    [ValidateSet('Cli', 'Portable')] [string] $ArtifactKind = 'Portable',
-   [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$')] [string] $Repository = 'KofTwentyTwo/PerfectCup.Windows',
+   [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$')] [string] $Repository = 'KofTwentyTwo/PerfectCup',
    [ValidatePattern('^https://[A-Za-z0-9.-]+$')] [string] $HomepageHost = 'https://git.kof22.com',
    [ValidatePattern('^https://[A-Za-z0-9.-]+$')] [string] $DownloadHost = 'https://git.kof22.com',
    [ValidatePattern('^[a-z][a-z0-9-]*$')] [string] $AppId = 'perfectcup-windows',
@@ -193,5 +193,5 @@ if($PSCmdlet.ShouldProcess($OutputDirectory, "Generate $packageId $Version manif
    [IO.File]::WriteAllText((Join-Path $bucket "$packageId.json"), $scoopJson + "`n", [Text.UTF8Encoding]::new($false))
    [IO.File]::WriteAllText((Join-Path $chocolatey "$packageId.nuspec"), ($nuspec -replace "`r`n", "`n") + "`n", [Text.UTF8Encoding]::new($false))
    [IO.File]::WriteAllText((Join-Path $toolsDirectory 'chocolateyinstall.ps1'), ($install -replace "`r`n", "`n") + "`n", [Text.UTF8Encoding]::new($false))
-   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../LICENSE') -Destination (Join-Path $toolsDirectory 'LICENSE.txt')
+   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../../LICENSE') -Destination (Join-Path $toolsDirectory 'LICENSE.txt')
 }

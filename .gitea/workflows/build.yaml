@@ -1,5 +1,5 @@
 ---
-# Gitea CI for PerfectCup.Windows (all CI/CD runs exclusively on git.kof22.com).
+# Gitea CI for PerfectCup (Windows + macOS + iOS/iPadOS; all CI/CD runs exclusively on git.kof22.com).
 # Host runners trigger on push only (never untrusted fork pull_request events).
 name: build
 
@@ -17,19 +17,24 @@ jobs:
     uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/windows.yaml@6d0b70f5102647adc6d12045aab49001985e37f4
     with:
       commands: |
-        dotnet restore PerfectCup.Windows.slnx -p:Platform=x64 --locked-mode
-        dotnet build PerfectCup.Windows.slnx -p:Platform=x64 -warnaserror --no-restore
-        # Build the WinUI project directly so dotnet format loads generated XAML code.
-        dotnet build src/PerfectCup.Windows/PerfectCup.Windows.csproj -p:Platform=x64 -warnaserror --no-restore
-        $env:Platform = 'x64'
-        dotnet format PerfectCup.Windows.slnx --verify-no-changes --severity warn --no-restore
-        Remove-Item Env:Platform
-        if (Test-Path TestResults) { Remove-Item TestResults -Recurse -Force }
-        dotnet test tests/PerfectCup.Windows.Core.Tests --no-build --settings coverage.runsettings --collect:"XPlat Code Coverage" --logger trx --results-directory TestResults
-        dotnet test tests/PerfectCup.Windows.Cli.Tests --no-build --settings coverage.runsettings --collect:"XPlat Code Coverage" --logger trx --results-directory TestResults
-        pwsh -NoProfile -File ./build/Assert-Coverage.ps1 -ResultsDirectory TestResults -Packages PerfectCup.Windows.Core,perfectcup-windows
-        # BLE parser fuzz suite (K22-TEST-25: 3,000 deterministic generated inputs).
-        dotnet test tests/PerfectCup.Windows.Core.Tests --no-build --filter Category=Fuzz
+        Push-Location windows
+        try {
+          dotnet restore PerfectCup.Windows.slnx -p:Platform=x64 --locked-mode
+          dotnet build PerfectCup.Windows.slnx -p:Platform=x64 -warnaserror --no-restore
+          # Build the WinUI project directly so dotnet format loads generated XAML code.
+          dotnet build src/PerfectCup.Windows/PerfectCup.Windows.csproj -p:Platform=x64 -warnaserror --no-restore
+          $env:Platform = 'x64'
+          dotnet format PerfectCup.Windows.slnx --verify-no-changes --severity warn --no-restore
+          Remove-Item Env:Platform
+          if (Test-Path TestResults) { Remove-Item TestResults -Recurse -Force }
+          dotnet test tests/PerfectCup.Windows.Core.Tests --no-build --settings coverage.runsettings --collect:"XPlat Code Coverage" --logger trx --results-directory TestResults
+          dotnet test tests/PerfectCup.Windows.Cli.Tests --no-build --settings coverage.runsettings --collect:"XPlat Code Coverage" --logger trx --results-directory TestResults
+          pwsh -NoProfile -File ./build/Assert-Coverage.ps1 -ResultsDirectory TestResults -Packages PerfectCup.Windows.Core,perfectcup-windows
+          # BLE parser fuzz suite (K22-TEST-25: 3,000 deterministic generated inputs).
+          dotnet test tests/PerfectCup.Windows.Core.Tests --no-build --filter Category=Fuzz
+        } finally {
+          Pop-Location
+        }
         # PowerShell tooling gates with pinned modules in a job-local temp directory.
         $modules = Join-Path ($env:RUNNER_TEMP ?? [IO.Path]::GetTempPath()) "psmodules-$env:GITHUB_RUN_ID"
         New-Item -ItemType Directory -Force -Path $modules | Out-Null
@@ -42,7 +47,7 @@ jobs:
         if ('PSUseCorrectCasing' -notin $casingFixture.RuleName) { throw 'The casing pass did not detect incorrect casing.' }
         $remainingFixture = @(Invoke-ScriptAnalyzer -ScriptDefinition "Write-Host 'fixture'" -Settings ./PSScriptAnalyzerSettings.psd1 -ExcludeRule PSUseCorrectCasing)
         if ('PSAvoidUsingWriteHost' -notin $remainingFixture.RuleName) { throw 'The remaining-rule pass did not detect Write-Host.' }
-        foreach ($file in Get-ChildItem -LiteralPath build, .gitea/scripts -Recurse -File | Where-Object Extension -In '.ps1', '.psm1', '.psd1') {
+        foreach ($file in Get-ChildItem -LiteralPath windows/build, .gitea/scripts, tools -Recurse -File -ErrorAction SilentlyContinue | Where-Object Extension -In '.ps1', '.psm1', '.psd1') {
           # Casing runs in its own pass: command metadata races other rules in 1.25.0 (PSScriptAnalyzer#1708).
           $findings = @(
             Invoke-ScriptAnalyzer -Path $file.FullName -Settings ./PSScriptAnalyzerSettings.psd1 -IncludeRule PSUseCorrectCasing
@@ -52,15 +57,24 @@ jobs:
         }
         $PSNativeCommandUseErrorActionPreference = $false
         $pester = New-PesterConfiguration
-        $pester.Run.Path = @('build/Assert-Coverage.Tests.ps1', 'build/ReleaseSigning.Tests.ps1', 'build/Distribution.Tests.ps1')
+        $pester.Run.Path = @('windows/build/Assert-Coverage.Tests.ps1', 'windows/build/ReleaseSigning.Tests.ps1', 'windows/build/Distribution.Tests.ps1')
         $pester.Run.PassThru = $true
         if ((Invoke-Pester -Configuration $pester).Result -ne 'Passed') { throw 'Pester tests failed' }
+
+  apple:
+    uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/macos.yaml@6d0b70f5102647adc6d12045aab49001985e37f4
+    with:
+      runner: kof-macos-arm64
+      commands: |
+        (cd apple && swift test)
+        (cd macos && swift test)
+        bash macos/scripts/mac-package.sh build
+        xcodebuild -project ios/PerfectCup.xcodeproj -scheme PerfectCup -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 
   security:
     uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/security.yaml@6d0b70f5102647adc6d12045aab49001985e37f4
     with:
-      # The shared workflow expects a nonempty list when generating actionlint's runner config.
-      runner-labels: windows-latest
+      runner-labels: kof-windows-amd64,kof-macos-arm64
       sbom: true
 
   lint:
@@ -70,5 +84,6 @@ jobs:
         **/*.yaml
         **/*.yml
       json: |
-        global.json
+        windows/global.json
+        shared/protocol/ember-vectors.json
         docs/security/assurance.json

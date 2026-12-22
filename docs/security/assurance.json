@@ -10,9 +10,10 @@
       "applicability": "required",
       "reason": "EmberProtocolCodec and its payload decoders parse untrusted binary BLE advertisements and GATT characteristic payloads from nearby Bluetooth devices.",
       "targets": [
-         "tests/PerfectCup.Windows.Core.Tests/EmberProtocolFuzzTests.cs"
+         "windows/tests/PerfectCup.Windows.Core.Tests/EmberProtocolFuzzTests.cs",
+         "apple/Tests/PerfectCupCoreTests/PerfectCupCoreTests.swift"
       ],
-      "command": "dotnet test tests/PerfectCup.Windows.Core.Tests --no-build --filter Category=Fuzz",
+      "command": "dotnet test windows/tests/PerfectCup.Windows.Core.Tests --no-build --filter Category=Fuzz && (cd apple && swift test --filter bleParserFuzzSuite)",
       "workflow": ".gitea/workflows/build.yaml",
       "evidence": "docs/security/fuzzing.md"
    }

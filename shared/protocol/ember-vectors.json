@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "description": "Canonical Ember Bluetooth LE GATT protocol test vectors shared by Windows (C#) and Apple (Swift) implementations.",
+  "services": {
+    "standard": "fc543622-236c-4c94-8fa9-944a3e5353fa",
+    "travelMug": "fc543621-236c-4c94-8fa9-944a3e5353fa",
+    "travelMugAlt": "fc5421a1-236c-4c94-8fa9-944a3e5353fa"
+  },
+  "temperatureVectors": [
+    { "hex": "0000", "celsius": 0.0, "description": "Heater off" },
+    { "hex": "2413", "celsius": 49.0, "description": "Minimum active target (49.0 C)" },
+    { "hex": "7C15", "celsius": 55.0, "description": "Coffee preset (55.0 C)" },
+    { "hex": "1216", "celsius": 56.5, "description": "Demo mug initial current temp (56.5 C)" },
+    { "hex": "7616", "celsius": 57.5, "description": "Demo mug initial target temp (57.5 C)" },
+    { "hex": "9C18", "celsius": 63.0, "description": "Maximum active target (63.0 C)" }
+  ],
+  "batteryVectors": [
+    { "hex": "56017E0E", "percent": 86, "onChargingBase": true, "temperatureCelsius": 37.1 },
+    { "hex": "3200", "percent": 50, "onChargingBase": false, "temperatureCelsius": null },
+    { "hex": "FF01FFFF", "percent": 100, "onChargingBase": true, "temperatureCelsius": null }
+  ],
+  "firmwareVectors": [
+    { "hex": "7C010E001500", "firmwareVersion": 380, "hardwareVersion": 14, "bootloaderVersion": 21 }
+  ],
+  "mugMetaVectors": [
+    { "hex": "1122334455662D434D3139502D53494D30303031", "mugIdBase64": "ESIzRFVm", "serialNumber": "CM19P-SIM0001" },
+    { "hex": "112233445566434D32353130", "mugIdBase64": "ESIzRFVm", "serialNumber": "CM2510" }
+  ],
+  "ledColorVectors": [
+    { "hex": "E05A1EFF", "rgbaHex": "#E05A1EFF", "r": 224, "g": 90, "b": 30, "a": 255 },
+    { "hex": "FFFFFFFF", "rgbaHex": "#FFFFFFFF", "r": 255, "g": 255, "b": 255, "a": 255 }
+  ],
+  "modelAdvertisementVectors": [
+    { "companyId": 961, "hex": "01020201", "services": ["fc543622-236c-4c94-8fa9-944a3e5353fa"], "localName": "Ember Ceramic Mug", "model": "mug2FourteenOz", "colour": "black" },
+    { "companyId": 961, "hex": "01010501", "services": ["fc543622-236c-4c94-8fa9-944a3e5353fa"], "localName": "Ember", "model": "mug3TenOz", "colour": "black" },
+    { "companyId": 961, "hex": "01020502", "services": ["fc543622-236c-4c94-8fa9-944a3e5353fa"], "localName": "Ember", "model": "mug3FourteenOz", "colour": "white" },
+    { "companyId": 961, "hex": "01030201", "services": ["fc543621-236c-4c94-8fa9-944a3e5353fa"], "localName": "Ember Travel Mug", "model": "travelMug12Oz", "colour": "black" },
+    { "companyId": 961, "hex": "01080203", "services": ["fc543622-236c-4c94-8fa9-944a3e5353fa"], "localName": "Ember Cup", "model": "cup6Oz", "colour": "copper" },
+    { "companyId": 961, "hex": "01090201", "services": ["fc543622-236c-4c94-8fa9-944a3e5353fa"], "localName": "Ember Tumbler", "model": "tumbler16Oz", "colour": "black" }
+  ],
+  "liquidStates": [
+    { "byte": 0, "state": "standby", "label": "Standby" },
+    { "byte": 1, "state": "empty", "label": "Empty" },
+    { "byte": 2, "state": "filling", "label": "Filling" },
+    { "byte": 3, "state": "coldNoTempControl", "label": "Cold (No Control)" },
+    { "byte": 4, "state": "cooling", "label": "Cooling" },
+    { "byte": 5, "state": "heating", "label": "Heating" },
+    { "byte": 6, "state": "targetTemperature", "label": "At Target" },
+    { "byte": 7, "state": "warmNoTempControl", "label": "Warm (No Control)" }
+  ],
+  "pushEvents": [
+    { "byte": 1, "kind": "batteryChanged" },
+    { "byte": 2, "kind": "chargerConnected" },
+    { "byte": 3, "kind": "chargerDisconnected" },
+    { "byte": 4, "kind": "targetTemperatureChanged" },
+    { "byte": 5, "kind": "drinkTemperatureChanged" },
+    { "byte": 6, "kind": "authInfoNotFound" },
+    { "byte": 7, "kind": "liquidLevelChanged" },
+    { "byte": 8, "kind": "liquidStateChanged" },
+    { "byte": 9, "kind": "batteryVoltageStateChanged" }
+  ]
+}

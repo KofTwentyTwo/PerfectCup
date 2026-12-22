@@ -1,11 +1,12 @@
 ---
-# Gitea release pipeline for PerfectCup.Windows (all CI/CD runs exclusively on git.kof22.com).
-# Pushing a protected v* tag on main verifies signing configuration, runs all build/test/100%
-# coverage/fuzz/format gates, publishes unpackaged self-contained app + single-file CLI,
-# Authenticode-signs all 7 owned binaries via Azure Artifact Signing, packs Setup.exe,
-# per-user MSI, portable ZIP, update packages, and CLI ZIP via Velopack, verifies every final
-# signature with signtool, publishes the Gitea release with SHA256SUMS, and on stable releases
-# opens a Gitea PR updating the repository's Scoop bucket manifests (bucket/*.json).
+# Gitea multi-platform release pipeline for PerfectCup (all CI/CD runs exclusively on git.kof22.com).
+# Pushing a protected v* tag on main:
+# 1. Runs lint + security gates.
+# 2. Builds, tests (100% coverage + fuzz), Authenticode-signs via Azure Artifact Signing, packs
+#    Velopack Setup.exe, per-user MSI, portable ZIP, update feed, CLI ZIP, CycloneDX 1.6 SBOMs,
+#    and SHA256SUMS, publishes the Gitea release, and opens a Scoop bucket PR on stable tags.
+# 3. On kof-macos-arm64 (Grogu), builds & tests macOS + iOS/iPadOS, packages the arm64 DMG
+#    (and signed iOS archive when APPLE_TEAM_ID is configured), and attaches SHA256SUMS-macos.
 name: release
 
 'on':
@@ -23,13 +24,16 @@ jobs:
         **/*.yaml
         **/*.yml
       json: |
-        global.json
+        windows/global.json
+        shared/protocol/ember-vectors.json
         docs/security/assurance.json
+
   security:
     uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/security.yaml@6d0b70f5102647adc6d12045aab49001985e37f4
     with:
-      runner-labels: windows-latest
+      runner-labels: kof-windows-amd64,kof-macos-arm64
       sbom: true
+
   release:
     needs: [lint, security]
     permissions:
@@ -56,3 +60,20 @@ jobs:
       - name: Build, sign, verify, publish Gitea release, and update Scoop bucket
         shell: pwsh
         run: pwsh -NoProfile -File ./.gitea/scripts/Release.ps1
+
+  release-apple:
+    needs: [release]
+    uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/macos.yaml@6d0b70f5102647adc6d12045aab49001985e37f4
+    with:
+      runner: kof-macos-arm64
+      checksums: SHA256SUMS-macos
+      artifacts: |
+        out/PerfectCup-*-macos-arm64.dmg
+      commands: |
+        VERSION="${GITHUB_REF_NAME#v}"
+        (cd apple && swift test)
+        (cd macos && swift test)
+        RELEASE_BUNDLE_ID=com.kof22.PerfectCup bash macos/scripts/mac-package.sh build "$VERSION"
+        APP_PATH="$(find "$PWD/out" -maxdepth 2 -name PerfectCup.app -print -quit)"
+        bash macos/scripts/mac-package.sh dmg "$APP_PATH" "$PWD/out/PerfectCup-${VERSION}-macos-arm64.dmg"
+        bash ios/scripts/ios-archive.sh "$VERSION" "${GITHUB_RUN_NUMBER:-1}"

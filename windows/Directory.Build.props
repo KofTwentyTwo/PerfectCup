@@ -54,7 +54,7 @@
         commit as "+<sha>" on AssemblyInformationalVersion, which the About dialog and the
         CLI's version output show as a short hash. -->
    <PropertyGroup>
-      <VersionPrefix>0.3.1</VersionPrefix>
+      <VersionPrefix>0.4.0</VersionPrefix>
       <VersionSuffix>dev</VersionSuffix>
    </PropertyGroup>
 
@@ -63,7 +63,7 @@
       <Authors>James Maes</Authors>
       <Product>PerfectCup</Product>
       <Copyright>Copyright (c) 2026 James Maes</Copyright>
-      <RepositoryUrl>https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows</RepositoryUrl>
+      <RepositoryUrl>https://git.kof22.com/KofTwentyTwo/PerfectCup</RepositoryUrl>
       <RepositoryType>git</RepositoryType>
    </PropertyGroup>
 
