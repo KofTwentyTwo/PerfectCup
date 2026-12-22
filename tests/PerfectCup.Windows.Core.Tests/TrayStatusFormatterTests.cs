@@ -106,4 +106,44 @@ public class TrayStatusFormatterTests
          new EmberBatteryInfo(82, true, 31.5));
       Assert.Equal(127, veryLongName.TooltipText.Length);
    }
+
+
+
+   /// <summary>Standby keeps showing a live temperature with the idle accent and notes standby in the tooltip.</summary>
+   [Fact]
+   public void ConnectedStandby_ShowsTemperatureWithIdleAccentAndStandbyTooltip()
+   {
+      TrayStatusInfo standby = TrayStatusFormatter.Build(
+         ConnectionState.Connected,
+         "White",
+         62.78,
+         62.78,
+         EmberTemperatureUnit.Fahrenheit,
+         EmberLiquidState.Standby,
+         new EmberBatteryInfo(14, true, 34.0));
+
+      Assert.True(standby.IsConnected);
+      Assert.False(standby.IsEmpty);
+      Assert.False(standby.IsHeating);
+      Assert.False(standby.IsAtTarget);
+      Assert.Equal("145", standby.BadgeText);
+      Assert.Equal(TrayStatusFormatter.IdleAccentHex, standby.AccentHex);
+      Assert.Contains("145.0°F (Standby)", standby.TooltipText, StringComparison.Ordinal);
+      Assert.Contains("-> 145.0°F", standby.TooltipText, StringComparison.Ordinal);
+      Assert.Contains("14% on coaster", standby.TooltipText, StringComparison.Ordinal);
+
+      TrayStatusInfo unreadStandby = TrayStatusFormatter.Build(
+         ConnectionState.Connected,
+         "White",
+         null,
+         62.78,
+         EmberTemperatureUnit.Fahrenheit,
+         EmberLiquidState.Standby,
+         null);
+
+      Assert.False(unreadStandby.IsEmpty);
+      Assert.Equal("--", unreadStandby.BadgeText);
+      Assert.Equal(TrayStatusFormatter.IdleAccentHex, unreadStandby.AccentHex);
+      Assert.Contains("White: Standby -> 145.0°F", unreadStandby.TooltipText, StringComparison.Ordinal);
+   }
 }

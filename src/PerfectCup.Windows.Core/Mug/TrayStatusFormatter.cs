@@ -60,7 +60,7 @@ public static class TrayStatusFormatter
             IsEmpty: true);
       }
 
-      bool isEmpty = liquidState is EmberLiquidState.Empty or EmberLiquidState.Standby;
+      bool isEmpty = liquidState == EmberLiquidState.Empty;
       bool isHeating = liquidState == EmberLiquidState.Heating;
       bool isAtTarget = liquidState == EmberLiquidState.TargetTemperature;
 
@@ -118,9 +118,12 @@ public static class TrayStatusFormatter
       EmberBatteryInfo? battery)
    {
       string label = string.IsNullOrWhiteSpace(mugName) ? "Ember Mug" : mugName;
-      string tempPart = currentTempCelsius is { } current && liquidState is not (EmberLiquidState.Empty or EmberLiquidState.Standby)
-         ? EmberProtocolCodec.FormatTemperature(current, unit)
-         : EmberProtocolCodec.FormatLiquidState(liquidState);
+      string tempPart = (currentTempCelsius, liquidState) switch
+      {
+         ({ } current, EmberLiquidState.Standby) => $"{EmberProtocolCodec.FormatTemperature(current, unit)} ({EmberProtocolCodec.FormatLiquidState(liquidState)})",
+         ({ } current, not EmberLiquidState.Empty) => EmberProtocolCodec.FormatTemperature(current, unit),
+         _ => EmberProtocolCodec.FormatLiquidState(liquidState),
+      };
       string targetPart = targetTempCelsius is > 0
          ? $" -> {EmberProtocolCodec.FormatTemperature(targetTempCelsius.Value, unit)}"
          : " (Heater Off)";
