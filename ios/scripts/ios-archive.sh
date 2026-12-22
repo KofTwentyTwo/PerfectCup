@@ -14,12 +14,21 @@ EXPORT_DIR="${OUT_DIR}/export"
 mkdir -p "$OUT_DIR" "$EXPORT_DIR"
 
 if [[ -n "${APPLE_TEAM_ID:-}" ]]; then
+   DESTINATION="export"
+   if [[ "${IOS_UPLOAD_TESTFLIGHT:-0}" == "1" ]]; then
+      DESTINATION="upload"
+   fi
+
+   # Archive unsigned so headless Apple Silicon hosts without registered iOS dev
+   # devices can still proceed to cloud-managed App Store Distribution signing
+   # during -exportArchive -allowProvisioningUpdates.
    xcodebuild archive \
       -project "$REPO_ROOT/ios/PerfectCup.xcodeproj" \
       -scheme PerfectCup \
       -configuration Release \
       -destination "generic/platform=iOS" \
       -archivePath "$ARCHIVE_PATH" \
+      CODE_SIGNING_ALLOWED=NO \
       MARKETING_VERSION="$VERSION" \
       CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
       DEVELOPMENT_TEAM="$APPLE_TEAM_ID"
@@ -32,12 +41,16 @@ if [[ -n "${APPLE_TEAM_ID:-}" ]]; then
 <dict>
    <key>method</key>
    <string>app-store-connect</string>
+   <key>destination</key>
+   <string>${DESTINATION}</string>
    <key>teamID</key>
    <string>${APPLE_TEAM_ID}</string>
    <key>signingStyle</key>
    <string>automatic</string>
    <key>uploadSymbols</key>
    <true/>
+   <key>manageAppVersionAndBuildNumber</key>
+   <false/>
 </dict>
 </plist>
 PLIST
@@ -45,7 +58,8 @@ PLIST
    xcodebuild -exportArchive \
       -archivePath "$ARCHIVE_PATH" \
       -exportOptionsPlist "$EXPORT_PLIST" \
-      -exportPath "$EXPORT_DIR"
+      -exportPath "$EXPORT_DIR" \
+      -allowProvisioningUpdates
    if [[ -f "$EXPORT_DIR/PerfectCup.ipa" ]]; then
       mv "$EXPORT_DIR/PerfectCup.ipa" "$EXPORT_DIR/PerfectCup-${VERSION}-ios.ipa"
    fi
