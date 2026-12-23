@@ -32,7 +32,7 @@ cask "perfectcup" do
   depends_on arch: :arm64
 
   app "PerfectCup.app"
-  binary "#{appdir}/PerfectCup.app/Contents/MacOS/perfectcup"
+  binary "#{appdir}/PerfectCup.app/Contents/Helpers/perfectcup"
 
   uninstall quit: "com.kof22.PerfectCup"
 

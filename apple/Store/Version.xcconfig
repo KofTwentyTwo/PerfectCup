@@ -1,6 +1,6 @@
 // Copyright (c) 2026 James Maes (KofTwentyTwo)
 // SPDX-License-Identifier: MIT
 
-MARKETING_VERSION = 0.5.0
+MARKETING_VERSION = 0.5.1
 CURRENT_PROJECT_VERSION = 1
 PRODUCT_BUNDLE_IDENTIFIER = com.kof22.perfectcup.mobile

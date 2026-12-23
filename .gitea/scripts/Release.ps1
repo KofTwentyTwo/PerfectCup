@@ -221,7 +221,7 @@ if($PublishDraft)
       }
    }
 
-   $null = Invoke-RestMethod -Method Patch -Headers $headers -ContentType 'application/json' -Body (@{ draft = $false } | ConvertTo-Json) "$api/releases/$($draft.id)"
+   $null = Invoke-RestMethod -Method Patch -Headers $headers -ContentType 'application/json' -Body (@{ draft = $false; tag_name = $tag } | ConvertTo-Json) "$api/releases/$($draft.id)"
    Write-Output "Published atomic cross-platform release $tag to $($draft.html_url)"
 
    if(-not $prerelease)
@@ -512,19 +512,19 @@ $notes = @"
 
 Cross-platform Ember Bluetooth LE smart mug companion for **Windows**, **macOS**, and **iPhone & iPad** — including full-parity desktop apps and CLIs.
 
-- **Windows 10/11 (x64):** Download **$($setup.Name)** for a per-user install with automatic Gitea updates, or install via Scoop (`perfectcup-windows` / `perfectcup-windows-cli`).
-- **macOS (Apple silicon, macOS 14+):** Download **PerfectCup-$version-macos-arm64.dmg** (includes the bundled `perfectcup` CLI) or **PerfectCup-$version-cli-macos-arm64.tar.gz**, or install via Homebrew (`brew install --cask perfectcup`).
+- **Windows 10/11 (x64):** Download **$($setup.Name)** for a per-user install with automatic Gitea updates, or install via Scoop (``perfectcup-windows`` / ``perfectcup-windows-cli``).
+- **macOS (Apple silicon, macOS 14+):** Download **PerfectCup-$version-macos-arm64.dmg** (includes the bundled ``perfectcup`` CLI) or **PerfectCup-$version-cli-macos-arm64.tar.gz**, or install via Homebrew (``brew install --cask perfectcup``).
 
 ### What's new
 
 - Smooth, session-bound target temperature adjustments across Windows tray flyout and macOS menu bar with instant Heater Off / preset preemption and zero control flash.
-- Full-parity CLI on both Windows (`perfectcup-windows`) and macOS (`perfectcup`) over the shared Core libraries.
+- Full-parity CLI on both Windows (``perfectcup-windows``) and macOS (``perfectcup``) over the shared Core libraries.
 - Hardened Apple CoreBluetooth lifecycle (session isolation, timeouts, multi-service discovery validation, auto-reconnect, and foreground alert banners).
-- Share-safe redacted diagnostics exports on every platform (DSK/UDSK always redacted; personal identifiers redacted unless `--include-identifiers` is explicitly requested).
+- Share-safe redacted diagnostics exports on every platform (DSK/UDSK always redacted; personal identifiers redacted unless ``--include-identifiers`` is explicitly requested).
 
 [Release notes and issues](https://git.kof22.com/KofTwentyTwo/PerfectCup/issues)
 
-Verify SHA-256 hashes against `SHA256SUMS` (Windows) and `SHA256SUMS-macos` (macOS) before installing.
+Verify SHA-256 hashes against ``SHA256SUMS`` (Windows) and ``SHA256SUMS-macos`` (macOS) before installing.
 "@
 $draftBody = @{ tag_name = $tag; name = "PerfectCup $version"; body = $notes; prerelease = $prerelease; draft = $true } | ConvertTo-Json
 $created = Invoke-RestMethod -Method Post -Headers $headers -ContentType 'application/json' -Body $draftBody "$api/releases"

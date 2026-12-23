@@ -101,7 +101,8 @@ jobs:
             NOTARYTOOL_PROFILE="${APPLE_NOTARYTOOL_PROFILE:-}" \
             REQUIRE_DEVELOPER_ID="${APPLE_REQUIRE_DEVELOPER_ID:-0}" \
             bash macos/scripts/mac-package.sh dmg "$APP_PATH" "$DMG_PATH"
-          bash macos/scripts/mac-package.sh cli-archive "$APP_PATH" "$CLI_ARCHIVE"
+          DEVELOPER_ID_APPLICATION="${APPLE_DEVELOPER_ID_APPLICATION:-}" \
+            bash macos/scripts/mac-package.sh cli-archive "$APP_PATH" "$CLI_ARCHIVE"
           bash ios/scripts/ios-archive.sh "$VERSION" "${GITHUB_RUN_NUMBER:-1}"
           CHECKSUMS=SHA256SUMS-macos bash macos/scripts/upload-draft-assets.sh "$DMG_PATH" "$CLI_ARCHIVE"
 

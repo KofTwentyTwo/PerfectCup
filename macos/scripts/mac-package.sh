@@ -25,12 +25,28 @@ build_icns() {
    rm -rf "$(dirname "$iconset_dir")"
 }
 
+sign_cli_binary() {
+   local cli_path=$1
+   if [[ -n "${DEVELOPER_ID_APPLICATION:-}" ]]; then
+      codesign --force --options runtime --timestamp \
+         --identifier com.kof22.PerfectCup.cli \
+         --sign "$DEVELOPER_ID_APPLICATION" \
+         "$cli_path"
+   else
+      codesign --force \
+         --identifier com.kof22.PerfectCup.cli \
+         --sign - \
+         "$cli_path"
+   fi
+   codesign --verify --strict --verbose=2 "$cli_path"
+}
+
 inspect() {
    local app=$1
    local expected_id=$2
    local info="$app/Contents/Info.plist"
    local binary="$app/Contents/MacOS/PerfectCup"
-   local cli_binary="$app/Contents/MacOS/perfectcup"
+   local cli_binary="$app/Contents/Helpers/perfectcup"
    plutil -lint "$info"
    [[ $(plutil -extract CFBundleIdentifier raw "$info") == "$expected_id" ]] || fail "Unexpected app ID"
    [[ $(plutil -extract CFBundleExecutable raw "$info") == PerfectCup ]] || fail "Unexpected executable"
@@ -46,12 +62,13 @@ inspect() {
    cs_details=$(codesign -dv --verbose=4 "$app" 2>&1)
    grep -Fxq "Identifier=$expected_id" <<< "$cs_details" || fail "Unexpected codesign Identifier"
    grep -q '^Info\.plist entries=' <<< "$cs_details" || fail "Info.plist is not bound to code signature"
+   "$cli_binary" --version >/dev/null || fail "Bundled perfectcup CLI failed --version smoke test"
 }
 
 case "${1:-}" in
    build)
       [[ $(uname -m) == arm64 ]] || fail "Build on Apple silicon"
-      VERSION="${2:-0.5.0}"
+      VERSION="${2:-0.5.1}"
       if [[ "${REQUIRE_DEVELOPER_ID:-0}" == "1" && -z "${DEVELOPER_ID_APPLICATION:-}" ]]; then
          fail "REQUIRE_DEVELOPER_ID=1 is set, but DEVELOPER_ID_APPLICATION is empty."
       fi
@@ -60,10 +77,18 @@ case "${1:-}" in
       mkdir -p "$REPO_ROOT/out"
       out_dir="$(mktemp -d "$REPO_ROOT/out/mac.XXXXXX")"
       app="$out_dir/PerfectCup.app"
-      mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+      mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
       cp "$bin/PerfectCupMac" "$app/Contents/MacOS/PerfectCup"
-      cp "$bin/perfectcup" "$app/Contents/MacOS/perfectcup"
-      chmod +x "$app/Contents/MacOS/PerfectCup" "$app/Contents/MacOS/perfectcup"
+      chmod +x "$app/Contents/MacOS/PerfectCup"
+      # Sign the CLI outside the .app bundle so it never binds PerfectCup.app's Info.plist
+      # or com.apple.security.app-sandbox entitlement, then place it in Contents/Helpers/.
+      cli_stage="$(mktemp -d)"
+      cp "$bin/perfectcup" "$cli_stage/perfectcup"
+      chmod +x "$cli_stage/perfectcup"
+      sign_cli_binary "$cli_stage/perfectcup"
+      "$cli_stage/perfectcup" --version >/dev/null || fail "Standalone perfectcup CLI failed --version smoke test"
+      cp -p "$cli_stage/perfectcup" "$app/Contents/Helpers/perfectcup"
+      rm -rf "$cli_stage"
       cp "$REPO_ROOT/LICENSE" "$app/Contents/Resources/"
       build_icns "$app/Contents/Resources/AppIcon.icns"
       cp "$MAC_DIR/Resources/Info.plist" "$app/Contents/"
@@ -72,17 +97,15 @@ case "${1:-}" in
       bundle_id="${RELEASE_BUNDLE_ID:-com.kof22.PerfectCup.preview}"
       plutil -replace CFBundleIdentifier -string "$bundle_id" "$app/Contents/Info.plist"
       entitlements="$MAC_DIR/Resources/PerfectCup.entitlements"
+      # Sign the outer .app bundle without --deep so Contents/Helpers/perfectcup retains its
+      # standalone non-sandboxed signature while still being sealed into CodeResources.
       if [[ -n "${DEVELOPER_ID_APPLICATION:-}" ]]; then
          codesign --force --options runtime --timestamp \
-            --sign "$DEVELOPER_ID_APPLICATION" \
-            "$app/Contents/MacOS/perfectcup"
-         codesign --force --deep --options runtime --timestamp \
             --entitlements "$entitlements" \
             --sign "$DEVELOPER_ID_APPLICATION" \
             "$app"
       else
-         codesign --force --sign - "$app/Contents/MacOS/perfectcup"
-         codesign --force --deep \
+         codesign --force \
             --entitlements "$entitlements" \
             --sign - \
             "$app"
@@ -97,11 +120,15 @@ case "${1:-}" in
       [[ $# -ge 3 ]] || fail "Usage: mac-package.sh cli-archive /absolute/PerfectCup.app /absolute/out.tar.gz"
       app="$2"
       archive="$3"
-      cli_bin="$app/Contents/MacOS/perfectcup"
+      cli_bin="$app/Contents/Helpers/perfectcup"
       [[ -x "$cli_bin" ]] || fail "CLI binary not found in bundle: $cli_bin"
       stage="$(mktemp -d)"
       trap 'rm -rf "$stage"' EXIT
       cp "$cli_bin" "$stage/perfectcup"
+      chmod +x "$stage/perfectcup"
+      sign_cli_binary "$stage/perfectcup"
+      "$stage/perfectcup" --version
+      "$stage/perfectcup" status --simulated >/dev/null
       cp "$REPO_ROOT/LICENSE" "$stage/LICENSE"
       tar -czf "$archive" -C "$stage" perfectcup LICENSE
       shasum -a 256 "$archive"
@@ -141,7 +168,7 @@ case "${1:-}" in
       grep -q 'flags=.*runtime' <<< "$details" || fail "Missing hardened runtime"
       xcrun stapler validate "$2"
       spctl --assess --type execute --verbose=4 "$2"
-      shasum -a 256 "$2/Contents/MacOS/PerfectCup" "$2/Contents/MacOS/perfectcup"
+      shasum -a 256 "$2/Contents/MacOS/PerfectCup" "$2/Contents/Helpers/perfectcup"
       ;;
    *)
       fail "Use: build [version] | cli-archive /abs/PerfectCup.app /abs/out.tar.gz | dmg /abs/PerfectCup.app /abs/out.dmg | verify /abs/PerfectCup.app TEAM_ID"

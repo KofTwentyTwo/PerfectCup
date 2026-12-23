@@ -29,7 +29,7 @@ Keep `windows/Directory.Build.props` (`VersionPrefix`), `apple/Store/Version.xcc
 1. **Gitea Releases** (`https://git.kof22.com/KofTwentyTwo/PerfectCup/releases`): Canonical atomic signed Windows, macOS (app + CLI), SBOM, and checksum artifacts.
 2. **GitHub Read-Only Push Mirror** (`https://github.com/KofTwentyTwo/PerfectCup`): Automatically synced from Gitea.
 3. **Scoop & Chocolatey (Windows)**: Root `bucket/perfectcup-windows.json` and `bucket/perfectcup-windows-cli.json` updated via automated PR on stable tags.
-4. **Homebrew Cask (macOS)**: Generate `Casks/perfectcup.rb` (includes `app "PerfectCup.app"` and `binary "#{appdir}/PerfectCup.app/Contents/MacOS/perfectcup"`) with `./tools/New-HomebrewCask.ps1 -Version <ver> -Sha256 <dmg-sha256>` and open a PR against `KofTwentyTwo/homebrew-tap`.
+4. **Homebrew Cask (macOS)**: Generate `Casks/perfectcup.rb` (includes `app "PerfectCup.app"` and `binary "#{appdir}/PerfectCup.app/Contents/Helpers/perfectcup"`) with `./tools/New-HomebrewCask.ps1 -Version <ver> -Sha256 <dmg-sha256>` and open a PR against `KofTwentyTwo/homebrew-tap`.
 5. **Apple TestFlight / App Store Connect (iPhone & iPad)**: Run `APPLE_TEAM_ID=<TEAM_ID> IOS_UPLOAD_TESTFLIGHT=1 bash ios/scripts/ios-archive.sh <ver> <build>` on Grogu (`com.kof22.perfectcup.mobile`).
 6. **Kof22 Website (`Website-Content`)**: Publish/update `projects/perfectcup/project.md` (draft ready in `docs/publishing/website-project.md`).
 7. **KofTwentyTwo Standards**: Register `PerfectCup` in `KofTwentyTwo/standards/MAINTAINERS.md` and record the Gitea-only CI/CD forge exception (`EX-0024`).

@@ -1,12 +1,12 @@
 {
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Monitor and control your Ember Bluetooth coffee mug from the Windows desktop. (command-line edition)",
   "homepage": "https://git.kof22.com/KofTwentyTwo/PerfectCup",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "hash": "87ca26df182da3bd2a18329c73cebabb217a0200f60c657b4bab1ece406f1edc",
-      "url": "https://git.kof22.com/KofTwentyTwo/PerfectCup/releases/download/v0.4.1/perfectcup-windows-cli-win-x64-0.4.1.zip"
+      "url": "https://git.kof22.com/KofTwentyTwo/PerfectCup/releases/download/v0.5.0/perfectcup-windows-cli-win-x64-0.5.0.zip",
+      "hash": "900fb1000a9da1e4f5b6df6a5c881352c19e280c96edd0260ebd60e8ebd3c2c6"
     }
   },
   "notes": "Issues, comments, and support: https://git.kof22.com/KofTwentyTwo/PerfectCup/issues",

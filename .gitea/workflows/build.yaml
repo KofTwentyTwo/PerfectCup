@@ -68,7 +68,11 @@ jobs:
       commands: |
         (cd apple && swift test)
         (cd macos && swift test)
-        bash macos/scripts/mac-package.sh build
+        APP_PATH_FILE="$(mktemp)"
+        trap 'rm -f "$APP_PATH_FILE"' EXIT
+        PRINT_APP_PATH_FILE="$APP_PATH_FILE" bash macos/scripts/mac-package.sh build
+        APP_PATH="$(cat "$APP_PATH_FILE")"
+        bash macos/scripts/mac-package.sh cli-archive "$APP_PATH" "$PWD/out/perfectcup-cli-ci.tar.gz"
         xcodebuild -project ios/PerfectCup.xcodeproj -scheme PerfectCup -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 
   security:

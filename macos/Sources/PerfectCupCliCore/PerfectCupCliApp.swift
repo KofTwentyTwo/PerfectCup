@@ -9,7 +9,7 @@ import PerfectCupCore
 /// stepping, presets, heater toggle, unit/LED/name/volume/clock/UDSK, raw GATT, battery endurance, and settings).
 @MainActor
 public final class PerfectCupCliApp {
-   public static let cliVersion = "0.5.0"
+   public static let cliVersion = "0.5.1"
 
    public struct Output: Sendable, Equatable {
       public let exitCode: Int32
