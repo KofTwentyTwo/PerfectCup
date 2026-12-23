@@ -158,10 +158,13 @@ public class AppTests
       session.Capture("tray", window);
       Assert.True(session.WaitForElement("QuickSettings").BoundingRectangle.Bottom <= window.BoundingRectangle.Bottom);
       session.ClickElement("QuickIncrease");
-      session.WaitFor(() => string.Equals(target.Name, "136.5°F", StringComparison.Ordinal) ? target : null, "fractional step up");
+      session.ClickElement("QuickIncrease");
+      session.ClickElement("QuickIncrease");
+      session.WaitFor(() => string.Equals(target.Name, "138.5°F", StringComparison.Ordinal) ? target : null, "rapid multi-step up");
+      Assert.True(session.WaitForElement("QuickIncrease").IsEnabled);
       Assert.False(window.IsOffscreen);
       session.ClickElement("QuickDecrease");
-      session.WaitFor(() => string.Equals(target.Name, "135.5°F", StringComparison.Ordinal) ? target : null, "fractional step down");
+      session.WaitFor(() => string.Equals(target.Name, "137.5°F", StringComparison.Ordinal) ? target : null, "fractional step down");
       session.ClickElement("QuickPreset2");
       session.WaitFor(() => string.Equals(target.Name, "140.0°F", StringComparison.Ordinal) ? target : null, "tea preset");
       session.Capture("tray-preset", window);

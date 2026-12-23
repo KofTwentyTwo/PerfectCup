@@ -114,7 +114,7 @@ struct PerfectCupMacApp: App {
          } detail: {
             switch selectedTab {
             case .home:
-               MugDashboardView(controller: controller)
+               MugDashboardView(controller: controller, onOpenDevices: { selectedTab = .devices })
                   .navigationTitle("Home")
             case .devices:
                DevicesView(controller: controller, makeLiveTransport: { CoreBluetoothEmberTransport() })
@@ -158,7 +158,7 @@ struct MacAboutView: View {
             .foregroundStyle(.secondary)
             .multilineTextAlignment(.center)
             .frame(maxWidth: 420)
-         Text("Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.0-dev")")
+         Text("Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.0-dev")")
             .font(.caption.monospaced())
             .foregroundStyle(.secondary)
          Link("Project Home (git.kof22.com)", destination: URL(string: "https://git.kof22.com/KofTwentyTwo/PerfectCup")!)

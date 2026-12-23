@@ -84,8 +84,8 @@ public sealed partial class TrayIconManager : IDisposable
       };
 
       RegisterClassEx(ref wndClass);
-      const nint HwndMessage = -3;
-      _hwnd = CreateWindowEx(0, _className, "", 0, 0, 0, 0, 0, HwndMessage, 0, wndClass.HInstance, 0);
+      // Hidden top-level window (hWndParent = 0) so Explorer's TaskbarCreated broadcast is delivered.
+      _hwnd = CreateWindowEx(0, _className, "", 0, 0, 0, 0, 0, 0, 0, wndClass.HInstance, 0);
 
       Update(initialStatus);
    }
@@ -141,6 +141,10 @@ public sealed partial class TrayIconManager : IDisposable
 
       uint action = _iconAdded ? NimModify : NimAdd;
       if(Shell_NotifyIcon(action, ref data))
+      {
+         _iconAdded = true;
+      }
+      else if(action == NimModify && Shell_NotifyIcon(NimAdd, ref data))
       {
          _iconAdded = true;
       }

@@ -11,11 +11,13 @@ import Observation
 public final class EmberMugController {
    public static let maxProtocolEvents = 250
    public static let maxHistorySamples = 360
+   private static let maxAutoReconnectAttempts = 5
 
    public private(set) var connectionState: ConnectionState = .disconnected
    public private(set) var isSimulated: Bool
    public private(set) var isScanning = false
    public private(set) var isConnected = false
+   public private(set) var connectionGeneration: UInt64 = 0
    public private(set) var discoveredMugs: [DiscoveredMug] = []
    public var selectedMugId: String?
    public private(set) var connectedDeviceId: String = ""
@@ -36,11 +38,18 @@ public final class EmberMugController {
    public private(set) var mugDateTime: Date?
    public private(set) var hasUdsk = false
    public private(set) var lastSyncUtc: Date?
+   public private(set) var lastRefreshSucceeded = false
    public private(set) var statusMessage = "Ready. Scan for nearby Ember mugs or connect the Demo Mug."
    public private(set) var gattCharacteristics: [GattCharacteristicSnapshot] = []
    public private(set) var protocolEvents: [ProtocolEventEntry] = []
    public private(set) var telemetryHistory: [MugTelemetrySample] = []
    public private(set) var lastWriteSucceeded = false
+   public private(set) var lastWriteResult = MugCommandResult.success()
+   public private(set) var batteryEndurance: BatteryEnduranceSummary
+   public private(set) var batteryEnduranceTrials: [BatteryEnduranceTrial] = []
+   public private(set) var guidedCalibrationState: GuidedCalibrationState = .idle
+   public private(set) var guidedCalibrationMessage: String
+   public private(set) var lastActiveTargetCelsius: Double = TemperaturePreset.defaultCelsius
    public var settings: AppSettings
 
    public var onAlert: (@MainActor (MugAlert) -> Void)?
@@ -49,6 +58,7 @@ public final class EmberMugController {
       private let lock = NSLock()
       private var eventTask: Task<Void, Never>?
       private var pollTask: Task<Void, Never>?
+      private var reconnectTask: Task<Void, Never>?
 
       func setEventTask(_ task: Task<Void, Never>?) {
          lock.lock()
@@ -66,15 +76,26 @@ public final class EmberMugController {
          previous?.cancel()
       }
 
+      func setReconnectTask(_ task: Task<Void, Never>?) {
+         lock.lock()
+         let previous = reconnectTask
+         reconnectTask = task
+         lock.unlock()
+         previous?.cancel()
+      }
+
       func cancelAll() {
          lock.lock()
          let e = eventTask
          let p = pollTask
+         let r = reconnectTask
          eventTask = nil
          pollTask = nil
+         reconnectTask = nil
          lock.unlock()
          e?.cancel()
          p?.cancel()
+         r?.cancel()
       }
    }
 
@@ -83,26 +104,63 @@ public final class EmberMugController {
    private let enduranceTracker: BatteryEnduranceTracker
    private let alertEvaluator = MugAlertEvaluator()
    private let nowProvider: @Sendable () -> Date
+   private let reconnectSleep: @Sendable (Duration) async throws -> Void
+   private let persistAlertState: Bool
    private let tasks = ManagedTaskHolder()
-   private var lastActiveTargetCelsius: Double = TemperaturePreset.defaultCelsius
+   private var manualDisconnectRequested = false
+   private var isBluetoothAvailable = true
+   private var writeSequence: UInt64 = 0
+   private var characteristicWriteSequences: [String: UInt64] = [:]
 
    public init(
       transport: any EmberBluetoothTransport,
       settingsStore: AppSettingsStore = AppSettingsStore(),
       enduranceStore: BatteryEnduranceStore = BatteryEnduranceStore(),
-      nowProvider: @escaping @Sendable () -> Date = { Date() }
+      nowProvider: @escaping @Sendable () -> Date = { Date() },
+      persistAlertState: Bool = true,
+      reconnectSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
    ) {
       self.transport = transport
       self.isSimulated = transport.isSimulated
       self.settingsStore = settingsStore
       self.settings = settingsStore.load()
-      self.enduranceTracker = BatteryEnduranceTracker(store: enduranceStore)
+      let tracker = BatteryEnduranceTracker(store: enduranceStore)
+      self.enduranceTracker = tracker
+      self.batteryEndurance = tracker.buildSummary(for: "")
+      self.batteryEnduranceTrials = []
+      self.guidedCalibrationState = tracker.guidedState
+      self.guidedCalibrationMessage = tracker.guidedStatusMessage
       self.nowProvider = nowProvider
+      self.persistAlertState = persistAlertState
+      self.reconnectSleep = reconnectSleep
       attachEventLoop()
    }
 
    deinit {
       tasks.cancelAll()
+   }
+
+   /// Creates a session-bound optimistic target temperature coordinator backed by this controller.
+   public func createTargetCoordinator(
+      debounceDuration: Duration = TargetAdjustmentCoordinator.defaultDebounceDuration,
+      sleepHandler: @escaping TargetAdjustmentCoordinator.SleepHandler = { try await Task.sleep(for: $0) }
+   ) -> TargetAdjustmentCoordinator {
+      let coordinator = TargetAdjustmentCoordinator(
+         commitTarget: { [weak self] targetCelsius in
+            guard let self else { return .failure("Controller deallocated.") }
+            return await self.setTargetTemperatureWithResult(targetCelsius)
+         },
+         debounceDuration: debounceDuration,
+         sleepHandler: sleepHandler
+      )
+      if isConnected && !connectedDeviceId.isEmpty {
+         coordinator.resetForSession(
+            deviceId: connectedDeviceId,
+            generation: connectionGeneration,
+            confirmedTargetCelsius: targetTempCelsius
+         )
+      }
+      return coordinator
    }
 
    // MARK: - Derived Presentation Properties
@@ -174,22 +232,6 @@ public final class EmberMugController {
       )
    }
 
-   public var batteryEndurance: BatteryEnduranceSummary {
-      enduranceTracker.buildSummary(for: connectedDeviceId)
-   }
-
-   public var batteryEnduranceTrials: [BatteryEnduranceTrial] {
-      enduranceTracker.trials(for: connectedDeviceId)
-   }
-
-   public var guidedCalibrationState: GuidedCalibrationState {
-      enduranceTracker.guidedState
-   }
-
-   public var guidedCalibrationMessage: String {
-      enduranceTracker.guidedStatusMessage
-   }
-
    // MARK: - Lifecycle & Transport Management
 
    public func switchTransport(to newTransport: any EmberBluetoothTransport) async {
@@ -256,6 +298,9 @@ public final class EmberMugController {
    }
 
    public func connect(deviceId: String) async {
+      tasks.setReconnectTask(nil)
+      tasks.setPollTask(nil)
+      manualDisconnectRequested = false
       do {
          if isScanning {
             await transport.stopScanning()
@@ -264,6 +309,8 @@ public final class EmberMugController {
          if !connectedDeviceId.isEmpty && connectedDeviceId != deviceId {
             resetTelemetry()
          }
+         connectionGeneration &+= 1
+         characteristicWriteSequences.removeAll()
          connectionState = .connecting
          statusMessage = "Connecting to \(deviceId)..."
          addEvent(.connection, statusMessage)
@@ -289,6 +336,7 @@ public final class EmberMugController {
             settings.mugNames[deviceId] = consistentMugName
             saveSettings()
          }
+         syncEnduranceSnapshot()
          statusMessage = "Connected to \(consistentMugName)."
          startPolling()
       } catch {
@@ -300,9 +348,13 @@ public final class EmberMugController {
    }
 
    public func disconnect(clearRememberedDevice: Bool = false) async {
+      manualDisconnectRequested = true
+      tasks.setReconnectTask(nil)
       tasks.setPollTask(nil)
       await transport.disconnect()
       enduranceTracker.handleDisconnect()
+      connectionGeneration &+= 1
+      characteristicWriteSequences.removeAll()
       resetTelemetry()
       connectionState = .disconnected
       isConnected = false
@@ -311,6 +363,7 @@ public final class EmberMugController {
          settings.lastDeviceName = ""
          saveSettings()
       }
+      syncEnduranceSnapshot()
       statusMessage = "Disconnected."
       addEvent(.connection, "Disconnected from mug.")
    }
@@ -318,119 +371,248 @@ public final class EmberMugController {
    // MARK: - Telemetry & Controls
 
    public func refreshAllCharacteristics() async {
-      guard isConnected else { return }
+      guard isConnected else {
+         lastRefreshSucceeded = false
+         return
+      }
+      let generationAtStart = connectionGeneration
+      let sequenceAtStart = writeSequence
       do {
          let snapshots = try await transport.readAllCharacteristics()
+         guard isConnected, generationAtStart == connectionGeneration else { return }
          gattCharacteristics = snapshots
+         var sawBattery = false
          for snap in snapshots where snap.readError == nil && !snap.rawBytes.isEmpty {
-            applyPayload(uuid: snap.characteristicUuid, data: snap.rawBytes)
+            let key = snap.characteristicUuid.lowercased()
+            if let lastWriteSeq = characteristicWriteSequences[key], lastWriteSeq > sequenceAtStart {
+               continue
+            }
+            if EmberUuids.characteristicKind(for: key) == .battery {
+               sawBattery = true
+            }
+            applyPayload(uuid: key, data: snap.rawBytes)
          }
          lastSyncUtc = nowProvider()
-         recordTelemetrySample()
+         lastRefreshSucceeded = true
+         recordTelemetrySample(batteryUpdated: sawBattery)
          evaluateAlerts()
          addEvent(.gattRead, "Refreshed \(snapshots.count) GATT characteristics (\(currentTempDisplay) -> \(targetTempDisplay)).")
       } catch {
+         lastRefreshSucceeded = false
          statusMessage = "Refresh failed: \(error.localizedDescription)"
          addEvent(.error, statusMessage)
       }
    }
 
    public func setTargetTemperatureCelsius(_ celsius: Double) async {
-      guard isConnected else { return }
+      _ = await setTargetTemperatureWithResult(celsius)
+   }
+
+   @discardableResult
+   public func setTargetTemperatureWithResult(_ celsius: Double) async -> MugCommandResult {
+      guard isConnected else {
+         return recordCommandResult(.failure("Not connected to an Ember mug."))
+      }
       do {
          let payload = try EmberProtocolCodec.encodeTargetTemperatureCelsius(celsius)
          try await transport.writeCharacteristic(uuid: EmberUuids.targetTemperature, payload: payload)
+         markCharacteristicWrite(EmberUuids.targetTemperature)
          targetTempCelsius = celsius
          if celsius > 0 {
             lastActiveTargetCelsius = celsius
          }
-         lastWriteSucceeded = true
          let display = celsius == 0 ? "Heater Off" : EmberProtocolCodec.formatTemperature(celsius, unit: temperatureUnit)
          statusMessage = "Target set to \(display)."
          addEvent(.gattWrite, "Wrote target temperature: \(display)")
          await refreshAllCharacteristics()
+         return recordCommandResult(.success(confirmedTargetCelsius: targetTempCelsius ?? celsius))
       } catch {
-         lastWriteSucceeded = false
-         statusMessage = "Failed to set target temperature: \(error.localizedDescription)"
-         addEvent(.error, statusMessage)
+         let msg = "Failed to set target temperature: \(error.localizedDescription)"
+         statusMessage = msg
+         addEvent(.error, msg)
+         return recordCommandResult(.failure(msg))
       }
    }
 
    public func toggleHeater() async {
-      await setTargetTemperatureCelsius(isHeaterOn ? 0.0 : lastActiveTargetCelsius)
+      _ = await toggleHeaterWithResult()
+   }
+
+   @discardableResult
+   public func toggleHeaterWithResult() async -> MugCommandResult {
+      await setTargetTemperatureWithResult(isHeaterOn ? 0.0 : lastActiveTargetCelsius)
    }
 
    public func applyPreset(_ preset: TemperaturePreset) async {
-      await setTargetTemperatureCelsius(preset.temperatureCelsius)
+      _ = await setTargetTemperatureWithResult(preset.temperatureCelsius)
    }
 
    public func setTemperatureUnit(_ unit: EmberTemperatureUnit) async {
+      _ = await setTemperatureUnitWithResult(unit)
+   }
+
+   @discardableResult
+   public func setTemperatureUnitWithResult(_ unit: EmberTemperatureUnit) async -> MugCommandResult {
       guard isConnected else {
          temperatureUnit = unit
-         return
+         return recordCommandResult(.success())
       }
       do {
          let payload = EmberProtocolCodec.encodeTemperatureUnit(unit)
          try await transport.writeCharacteristic(uuid: EmberUuids.temperatureUnit, payload: payload)
+         markCharacteristicWrite(EmberUuids.temperatureUnit)
          temperatureUnit = unit
-         lastWriteSucceeded = true
          statusMessage = "Display unit set to \(unit.symbol)."
          addEvent(.gattWrite, statusMessage)
          await refreshAllCharacteristics()
+         return recordCommandResult(.success())
       } catch {
-         lastWriteSucceeded = false
-         statusMessage = "Failed to update unit: \(error.localizedDescription)"
-         addEvent(.error, statusMessage)
+         let msg = "Failed to update unit: \(error.localizedDescription)"
+         statusMessage = msg
+         addEvent(.error, msg)
+         return recordCommandResult(.failure(msg))
       }
    }
 
    public func setLedColor(_ color: EmberLedColor) async {
-      guard isConnected else { return }
+      _ = await setLedColorWithResult(color)
+   }
+
+   @discardableResult
+   public func setLedColorWithResult(_ color: EmberLedColor) async -> MugCommandResult {
+      guard isConnected else {
+         return recordCommandResult(.failure("Not connected to an Ember mug."))
+      }
       do {
          try await transport.writeCharacteristic(uuid: EmberUuids.ledColor, payload: color.bytes)
+         markCharacteristicWrite(EmberUuids.ledColor)
          ledColor = color
-         lastWriteSucceeded = true
          statusMessage = "LED colour updated to \(color.hex)."
          addEvent(.gattWrite, statusMessage)
          await refreshAllCharacteristics()
+         return recordCommandResult(.success())
       } catch {
-         lastWriteSucceeded = false
-         statusMessage = "Failed to set LED colour: \(error.localizedDescription)"
-         addEvent(.error, statusMessage)
+         let msg = "Failed to set LED colour: \(error.localizedDescription)"
+         statusMessage = msg
+         addEvent(.error, msg)
+         return recordCommandResult(.failure(msg))
       }
    }
 
    public func setMugName(_ name: String) async {
-      guard isConnected else { return }
+      _ = await setMugNameWithResult(name)
+   }
+
+   @discardableResult
+   public func setMugNameWithResult(_ name: String) async -> MugCommandResult {
+      guard isConnected else {
+         return recordCommandResult(.failure("Not connected to an Ember mug."))
+      }
       do {
          let payload = try EmberProtocolCodec.encodeMugName(name)
          try await transport.writeCharacteristic(uuid: EmberUuids.mugName, payload: payload)
+         markCharacteristicWrite(EmberUuids.mugName)
          mugName = name
-         lastWriteSucceeded = true
          statusMessage = "Mug renamed to \(name)."
          addEvent(.gattWrite, statusMessage)
          await refreshAllCharacteristics()
+         return recordCommandResult(.success())
       } catch {
-         lastWriteSucceeded = false
-         statusMessage = "Invalid mug name or write failed."
-         addEvent(.error, statusMessage)
+         let msg = "Invalid mug name or write failed."
+         statusMessage = msg
+         addEvent(.error, msg)
+         return recordCommandResult(.failure(msg))
       }
    }
 
    public func setVolumeLevel(_ level: EmberVolumeLevel) async {
-      guard isConnected else { return }
+      _ = await setVolumeLevelWithResult(level)
+   }
+
+   @discardableResult
+   public func setVolumeLevelWithResult(_ level: EmberVolumeLevel) async -> MugCommandResult {
+      guard isConnected else {
+         return recordCommandResult(.failure("Not connected to an Ember mug."))
+      }
       do {
          let payload = EmberProtocolCodec.encodeVolumeLevel(level)
          try await transport.writeCharacteristic(uuid: EmberUuids.volume, payload: payload)
+         markCharacteristicWrite(EmberUuids.volume)
          volumeLevel = level
-         lastWriteSucceeded = true
          statusMessage = "Travel mug volume set to \(level.displayName)."
          addEvent(.gattWrite, statusMessage)
          await refreshAllCharacteristics()
+         return recordCommandResult(.success())
       } catch {
-         lastWriteSucceeded = false
-         statusMessage = "Failed to set volume: \(error.localizedDescription)"
+         let msg = "Failed to set volume: \(error.localizedDescription)"
+         statusMessage = msg
+         addEvent(.error, msg)
+         return recordCommandResult(.failure(msg))
+      }
+   }
+
+   /// Synchronizes the mug's internal clock and timezone offset to the host system clock.
+   @discardableResult
+   public func syncDateTime() async -> MugCommandResult {
+      guard isConnected else {
+         return recordCommandResult(.failure("Not connected to an Ember mug."))
+      }
+      do {
+         let now = nowProvider()
+         let payload = EmberProtocolCodec.encodeDateTimeZone(now)
+         try await transport.writeCharacteristic(uuid: EmberUuids.dateTimeAndZone, payload: payload)
+         markCharacteristicWrite(EmberUuids.dateTimeAndZone)
+         mugDateTime = now
+         statusMessage = "Synchronized mug date and time."
+         addEvent(.gattWrite, statusMessage)
+         await refreshAllCharacteristics()
+         return recordCommandResult(.success())
+      } catch {
+         let msg = "Failed to synchronize mug clock: \(error.localizedDescription)"
+         statusMessage = msg
+         addEvent(.error, msg)
+         return recordCommandResult(.failure(msg))
+      }
+   }
+
+   /// Writes a generated or supplied UDSK authentication token to claim the mug without logging the secret.
+   @discardableResult
+   public func claimMugUdsk(_ token: String? = nil) async -> MugCommandResult {
+      guard isConnected else {
+         return recordCommandResult(.failure("Not connected to an Ember mug."))
+      }
+      let effectiveToken = token?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+         ? token!
+         : UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(20).description
+      do {
+         let payload = try EmberProtocolCodec.encodeUdsk(effectiveToken)
+         try await transport.writeCharacteristic(uuid: EmberUuids.udsk, payload: payload)
+         markCharacteristicWrite(EmberUuids.udsk)
+         hasUdsk = true
+         statusMessage = "Claimed mug authentication (UDSK updated)."
+         addEvent(.gattWrite, "Wrote UDSK ([REDACTED]).")
+         await refreshAllCharacteristics()
+         return recordCommandResult(.success())
+      } catch {
+         let msg = "Failed to claim mug UDSK: \(error.localizedDescription)"
+         statusMessage = msg
+         addEvent(.error, msg)
+         return recordCommandResult(.failure(msg))
+      }
+   }
+
+   public func readRawCharacteristic(uuid: String) async -> Data? {
+      guard isConnected else { return nil }
+      do {
+         let data = try await transport.readCharacteristic(uuid: uuid)
+         if let data, !data.isEmpty {
+            applyPayload(uuid: uuid, data: data)
+         }
+         return data
+      } catch {
+         statusMessage = "Raw GATT read failed: \(error.localizedDescription)"
          addEvent(.error, statusMessage)
+         return nil
       }
    }
 
@@ -440,14 +622,25 @@ public final class EmberMugController {
          statusMessage = "Invalid hex bytes. Use space-separated hex pairs (1–64 bytes)."
          return false
       }
+      if let validationError = validateRawWrite(uuid: uuid, payload: bytes) {
+         lastWriteSucceeded = false
+         lastWriteResult = .failure(validationError)
+         statusMessage = validationError
+         addEvent(.error, validationError)
+         return false
+      }
       do {
          try await transport.writeCharacteristic(uuid: uuid, payload: bytes)
+         markCharacteristicWrite(uuid)
          lastWriteSucceeded = true
-         addEvent(.gattWrite, "Raw write to \(EmberUuids.characteristicName(for: uuid)): \(EmberProtocolCodec.formatHex(bytes))")
+         lastWriteResult = .success()
+         let loggedPayload = EmberUuids.isSensitive(uuid) ? "[REDACTED]" : EmberProtocolCodec.formatHex(bytes)
+         addEvent(.gattWrite, "Raw write to \(EmberUuids.characteristicName(for: uuid)): \(loggedPayload)")
          await refreshAllCharacteristics()
          return true
       } catch {
          lastWriteSucceeded = false
+         lastWriteResult = .failure(error.localizedDescription)
          statusMessage = "Raw GATT write failed: \(error.localizedDescription)"
          addEvent(.error, statusMessage)
          return false
@@ -459,8 +652,8 @@ public final class EmberMugController {
          statusMessage = "Connect to a mug before starting a guided battery calibration test."
          return false
       }
-      await setTargetTemperatureCelsius(targetTempCelsius)
-      guard lastWriteSucceeded else { return false }
+      let result = await setTargetTemperatureWithResult(targetTempCelsius)
+      guard result.succeeded else { return false }
       enduranceTracker.startGuidedCalibration(
          mugKey: connectedDeviceId,
          mugName: consistentMugName,
@@ -477,32 +670,44 @@ public final class EmberMugController {
             battery: battery
          )
       }
+      syncEnduranceSnapshot()
       statusMessage = enduranceTracker.guidedStatusMessage
       return true
    }
 
    public func cancelGuidedCalibration() {
       enduranceTracker.cancelGuidedCalibration()
+      syncEnduranceSnapshot()
       statusMessage = enduranceTracker.guidedStatusMessage
    }
 
    public func resetBatteryEnduranceHistory() {
       guard !connectedDeviceId.isEmpty else { return }
       let saved = enduranceTracker.resetForMug(connectedDeviceId)
+      syncEnduranceSnapshot()
       statusMessage = saved ? "Cleared saved battery endurance history." : "Could not save battery history changes."
    }
 
-   public func saveSettings() {
+   @discardableResult
+   public func saveSettings() -> Bool {
       settings.sanitize()
-      settingsStore.save(settings)
+      let saved = settingsStore.save(settings)
+      if !saved {
+         statusMessage = "Could not save settings to disk."
+         addEvent(.error, "Failed to persist settings.json.")
+      }
+      return saved
    }
 
-   /// Exports a redacted diagnostics snapshot (DSK and UDSK are never emitted raw).
-   public func exportRedactedDiagnosticsJSON() -> String {
+   /// Exports a diagnostics snapshot. DSK and UDSK are ALWAYS redacted; personal/device identifiers
+   /// (mug name, mug ID, serial number, last location, device ID) are redacted unless `includeIdentifiers` is true.
+   public func exportRedactedDiagnosticsJSON(includeIdentifiers: Bool = false) -> String {
       struct Snapshot: Encodable {
          let exportedUtc: String
          let connectionState: String
          let isSimulated: Bool
+         let deviceId: String
+         let mugName: String
          let model: String
          let currentTempDisplay: String
          let targetTempDisplay: String
@@ -514,6 +719,7 @@ public final class EmberMugController {
       struct CharEntry: Encodable {
          let uuid: String
          let name: String
+         let hexValue: String
          let decodedValue: String
       }
       let iso = ISO8601DateFormatter()
@@ -521,6 +727,8 @@ public final class EmberMugController {
          exportedUtc: iso.string(from: nowProvider()),
          connectionState: connectionState.rawValue,
          isSimulated: isSimulated,
+         deviceId: includeIdentifiers ? connectedDeviceId : "[REDACTED]",
+         mugName: includeIdentifiers ? consistentMugName : "[REDACTED]",
          model: modelInfo.displayName,
          currentTempDisplay: currentTempDisplay,
          targetTempDisplay: targetTempDisplay,
@@ -528,9 +736,16 @@ public final class EmberMugController {
          batteryDisplay: batteryDisplay,
          firmware: firmwareDisplay,
          characteristics: gattCharacteristics.map { char in
-            let kind = EmberUuids.characteristicKind(for: char.characteristicUuid)
-            let safeValue = (kind == .dsk || kind == .udsk) ? "(redacted)" : char.decodedValue
-            return CharEntry(uuid: char.characteristicUuid, name: char.name, decodedValue: safeValue)
+            let isSecret = EmberUuids.isSensitive(char.characteristicUuid)
+            let isPersonal = !includeIdentifiers && EmberUuids.isIdentifying(char.characteristicUuid)
+            let safeHex = (isSecret || isPersonal) ? "[REDACTED]" : char.displayHex
+            let safeValue = (isSecret || isPersonal) ? "[REDACTED]" : char.decodedValue
+            return CharEntry(
+               uuid: char.characteristicUuid,
+               name: char.name,
+               hexValue: safeHex,
+               decodedValue: safeValue
+            )
          }
       )
       let encoder = JSONEncoder()
@@ -542,6 +757,37 @@ public final class EmberMugController {
    }
 
    // MARK: - Internal Helpers
+
+   private func recordCommandResult(_ result: MugCommandResult) -> MugCommandResult {
+      lastWriteSucceeded = result.succeeded
+      lastWriteResult = result
+      return result
+   }
+
+   private func markCharacteristicWrite(_ uuid: String) {
+      writeSequence &+= 1
+      characteristicWriteSequences[uuid.lowercased()] = writeSequence
+   }
+
+   private func validateRawWrite(uuid: String, payload: Data) -> String? {
+      switch EmberUuids.characteristicKind(for: uuid) {
+      case .targetTemperature:
+         guard let celsius = EmberProtocolCodec.decodeTemperatureCelsius(payload) else {
+            return "Target temperature raw write requires 2 little-endian bytes."
+         }
+         guard (try? EmberProtocolCodec.encodeTargetTemperatureCelsius(celsius)) != nil else {
+            return "Target temperature must be 0.0°C (Off) or between \(TemperaturePreset.minCelsius)°C and \(TemperaturePreset.maxCelsius)°C."
+         }
+      case .mugName:
+         let decoded = EmberProtocolCodec.decodeMugName(payload)
+         guard EmberProtocolCodec.isValidMugName(decoded) else {
+            return "Mug name must be 1–16 allowed ASCII characters."
+         }
+      default:
+         break
+      }
+      return nil
+   }
 
    private func attachEventLoop() {
       let stream = transport.events
@@ -566,6 +812,43 @@ public final class EmberMugController {
       tasks.setPollTask(task)
    }
 
+   private func scheduleAutoReconnect(deviceId: String) {
+      guard settings.autoReconnect, !isSimulated, !manualDisconnectRequested, !deviceId.isEmpty, isBluetoothAvailable else {
+         return
+      }
+      let sleep = reconnectSleep
+      let task = Task { [weak self] in
+         let delaysSeconds: [Int] = [2, 4, 8, 15, 15]
+         for attempt in 0..<Self.maxAutoReconnectAttempts {
+            guard let self, !Task.isCancelled, !self.isConnected, !self.manualDisconnectRequested, self.settings.autoReconnect else {
+               return
+            }
+            if !self.isBluetoothAvailable {
+               return
+            }
+            self.connectionState = .reconnecting
+            self.statusMessage = "Reconnecting to mug (attempt \(attempt + 1)/\(Self.maxAutoReconnectAttempts))..."
+            do {
+               try await sleep(.seconds(delaysSeconds[min(attempt, delaysSeconds.count - 1)]))
+            } catch {
+               return
+            }
+            guard !Task.isCancelled, !self.isConnected, !self.manualDisconnectRequested, self.isBluetoothAvailable else {
+               return
+            }
+            await self.connect(deviceId: deviceId)
+            if self.isConnected {
+               return
+            }
+         }
+         if let self, !self.isConnected {
+            self.connectionState = .disconnected
+            self.statusMessage = "Auto-reconnect stopped after \(Self.maxAutoReconnectAttempts) attempts."
+         }
+      }
+      tasks.setReconnectTask(task)
+   }
+
    private func handleTransportEvent(_ event: EmberTransportEvent) async {
       switch event {
       case .deviceDiscovered(let mug):
@@ -580,54 +863,67 @@ public final class EmberMugController {
             applyPayload(uuid: uuid, data: payload)
          }
       case .connectionLost(let reason):
+         let lostDeviceId = connectedDeviceId
          tasks.setPollTask(nil)
          isConnected = false
          connectionState = .disconnected
          enduranceTracker.handleDisconnect()
+         syncEnduranceSnapshot()
          statusMessage = "Connection lost: \(reason)"
          addEvent(.connection, statusMessage)
+         scheduleAutoReconnect(deviceId: lostDeviceId)
       case .scanStopped(let reason, let isError):
          isScanning = false
          if !isConnected { connectionState = .disconnected }
          statusMessage = reason
          addEvent(isError ? .error : .discovery, reason)
       case .bluetoothStateChanged(let isAvailable, let description):
+         isBluetoothAvailable = isAvailable
          if !isAvailable {
+            tasks.setReconnectTask(nil)
             statusMessage = description
             addEvent(.error, description)
+         } else if !isConnected && settings.autoReconnect && !manualDisconnectRequested && !settings.lastDeviceId.isEmpty && !isSimulated {
+            scheduleAutoReconnect(deviceId: settings.lastDeviceId)
          }
       }
    }
 
    private func refreshForPushEvent(_ kind: EmberPushEventKind) async {
       guard isConnected else { return }
+      var batteryUpdated = false
       switch kind {
-      case .batteryChanged:
-         await readAndApply(EmberUuids.battery)
-      case .chargerConnected, .chargerDisconnected:
-         await readAndApply(EmberUuids.battery)
+      case .batteryChanged, .chargerConnected, .chargerDisconnected:
+         batteryUpdated = await readAndApply(EmberUuids.battery)
       case .targetTemperatureChanged:
-         await readAndApply(EmberUuids.targetTemperature)
+         _ = await readAndApply(EmberUuids.targetTemperature)
       case .drinkTemperatureChanged:
-         await readAndApply(EmberUuids.currentTemperature)
+         _ = await readAndApply(EmberUuids.currentTemperature)
       case .liquidLevelChanged:
-         await readAndApply(EmberUuids.liquidLevel)
+         _ = await readAndApply(EmberUuids.liquidLevel)
       case .liquidStateChanged:
-         await readAndApply(EmberUuids.liquidState)
+         _ = await readAndApply(EmberUuids.liquidState)
       case .batteryVoltageStateChanged:
-         await readAndApply(EmberUuids.controlRegisterData)
+         _ = await readAndApply(EmberUuids.controlRegisterData)
+      case .authInfoNotFound:
+         hasUdsk = false
+         statusMessage = "Mug requires authentication (UDSK missing). Pair or claim the mug to enable writes."
+         addEvent(.error, statusMessage)
       default:
          break
       }
       lastSyncUtc = nowProvider()
-      recordTelemetrySample()
+      recordTelemetrySample(batteryUpdated: batteryUpdated)
       evaluateAlerts()
    }
 
-   private func readAndApply(_ uuid: String) async {
+   @discardableResult
+   private func readAndApply(_ uuid: String) async -> Bool {
       if let data = try? await transport.readCharacteristic(uuid: uuid), !data.isEmpty {
          applyPayload(uuid: uuid, data: data)
+         return true
       }
+      return false
    }
 
    private func applyPayload(uuid: String, data: Data) {
@@ -674,7 +970,7 @@ public final class EmberMugController {
       }
    }
 
-   private func recordTelemetrySample() {
+   private func recordTelemetrySample(batteryUpdated: Bool) {
       let now = nowProvider()
       telemetryHistory.append(MugTelemetrySample(
          timestampUtc: now,
@@ -686,7 +982,7 @@ public final class EmberMugController {
       if telemetryHistory.count > Self.maxHistorySamples {
          telemetryHistory.removeFirst(telemetryHistory.count - Self.maxHistorySamples)
       }
-      if !connectedDeviceId.isEmpty {
+      if batteryUpdated, !connectedDeviceId.isEmpty {
          enduranceTracker.observe(
             mugKey: connectedDeviceId,
             mugName: consistentMugName,
@@ -696,7 +992,15 @@ public final class EmberMugController {
             liquidState: liquidState,
             battery: battery
          )
+         syncEnduranceSnapshot()
       }
+   }
+
+   private func syncEnduranceSnapshot() {
+      batteryEndurance = enduranceTracker.buildSummary(for: connectedDeviceId)
+      batteryEnduranceTrials = enduranceTracker.trials(for: connectedDeviceId)
+      guidedCalibrationState = enduranceTracker.guidedState
+      guidedCalibrationMessage = enduranceTracker.guidedStatusMessage
    }
 
    private func evaluateAlerts() {
@@ -712,7 +1016,9 @@ public final class EmberMugController {
       )
       if updated != settings {
          settings = updated
-         saveSettings()
+         if persistAlertState {
+            saveSettings()
+         }
       }
       for alert in alerts {
          onAlert?(alert)
@@ -734,6 +1040,7 @@ public final class EmberMugController {
       mugName = ""
       currentTempCelsius = nil
       targetTempCelsius = nil
+      lastActiveTargetCelsius = TemperaturePreset.defaultCelsius
       liquidState = .unknown
       liquidLevelRaw = nil
       battery = nil
@@ -745,6 +1052,7 @@ public final class EmberMugController {
       mugDateTime = nil
       hasUdsk = false
       lastSyncUtc = nil
+      lastRefreshSucceeded = false
       gattCharacteristics.removeAll()
       telemetryHistory.removeAll()
       alertEvaluator.reset()

@@ -118,6 +118,23 @@ public static class MugDashboardState
 
 
 
+   /// <summary>Steps a target temperature up or down by one display increment (1°F or 0.5°C), clamped to valid mug bounds.</summary>
+   public static double StepTargetCelsius(double? currentTargetCelsius, int steps, EmberTemperatureUnit unit)
+   {
+      double baseline = currentTargetCelsius is > 0 ? currentTargetCelsius.Value : TemperaturePreset.DefaultCelsius;
+      if(steps == 0)
+      {
+         return Math.Clamp(Math.Round(baseline, 2), TemperaturePreset.MinCelsius, TemperaturePreset.MaxCelsius);
+      }
+
+      double nextCelsius = unit == EmberTemperatureUnit.Fahrenheit
+         ? EmberProtocolCodec.FahrenheitToCelsius(TargetToDisplayValue(baseline, unit) + steps)
+         : baseline + (steps * 0.5);
+      return Math.Clamp(Math.Round(nextCelsius, 2), TemperaturePreset.MinCelsius, TemperaturePreset.MaxCelsius);
+   }
+
+
+
    /// <summary>Formats battery charge percentage separately from liquid level and battery temperature.</summary>
    public static string FormatBatteryCharge(EmberBatteryInfo? battery)
       => battery is { } info ? string.Create(CultureInfo.InvariantCulture, $"{info.Percent}%") : "--";

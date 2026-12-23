@@ -57,6 +57,16 @@ public struct GattCharacteristicSnapshot: Identifiable, Sendable, Equatable {
    public let readError: String?
    public let updatedUtc: Date
 
+   /// True when this characteristic holds sensitive authentication material (DSK/UDSK).
+   public var isSensitive: Bool {
+      EmberUuids.isSensitive(characteristicUuid)
+   }
+
+   /// Safe hex representation for UI and logs; always masks sensitive characteristics.
+   public var displayHex: String {
+      isSensitive ? "[REDACTED]" : hexValue
+   }
+
    public init(
       serviceUuid: String,
       characteristicUuid: String,
@@ -73,10 +83,30 @@ public struct GattCharacteristicSnapshot: Identifiable, Sendable, Equatable {
       self.name = name
       self.propertiesLabel = propertiesLabel
       self.rawBytes = rawBytes
-      self.hexValue = hexValue
+      self.hexValue = EmberUuids.isSensitive(characteristicUuid) ? "[REDACTED]" : hexValue
       self.decodedValue = decodedValue
       self.readError = readError
       self.updatedUtc = updatedUtc
+   }
+}
+
+public struct MugCommandResult: Sendable, Equatable {
+   public let succeeded: Bool
+   public let errorMessage: String?
+   public let confirmedTargetCelsius: Double?
+
+   public init(succeeded: Bool, errorMessage: String? = nil, confirmedTargetCelsius: Double? = nil) {
+      self.succeeded = succeeded
+      self.errorMessage = errorMessage
+      self.confirmedTargetCelsius = confirmedTargetCelsius
+   }
+
+   public static func success(confirmedTargetCelsius: Double? = nil) -> MugCommandResult {
+      MugCommandResult(succeeded: true, errorMessage: nil, confirmedTargetCelsius: confirmedTargetCelsius)
+   }
+
+   public static func failure(_ message: String) -> MugCommandResult {
+      MugCommandResult(succeeded: false, errorMessage: message, confirmedTargetCelsius: nil)
    }
 }
 
@@ -121,6 +151,8 @@ public enum EmberTransportError: Error, LocalizedError, Sendable {
    case deviceNotFound(String)
    case characteristicNotFound(String)
    case bluetoothUnavailable(String)
+   case operationTimedOut(String)
+   case unsupportedOperation(String)
    case operationFailed(String)
 
    public var errorDescription: String? {
@@ -133,6 +165,10 @@ public enum EmberTransportError: Error, LocalizedError, Sendable {
          return "GATT characteristic \(uuid) not available on this mug."
       case .bluetoothUnavailable(let detail):
          return "Bluetooth unavailable: \(detail)"
+      case .operationTimedOut(let detail):
+         return "Bluetooth operation timed out: \(detail)"
+      case .unsupportedOperation(let detail):
+         return "Unsupported GATT operation: \(detail)"
       case .operationFailed(let detail):
          return detail
       }

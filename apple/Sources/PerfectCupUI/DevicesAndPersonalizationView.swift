@@ -30,12 +30,15 @@ public struct DevicesView: View {
                } label: {
                   Label(controller.isScanning ? "Scanning..." : "Scan Bluetooth LE", systemImage: "antenna.radiowaves.left.and.right")
                }
+               .buttonStyle(.borderedProminent)
+               .tint(PerfectCupTheme.brandStart)
                .disabled(controller.isScanning)
 
                if controller.isScanning {
                   Button("Stop") {
                      Task { await controller.stopScan() }
                   }
+                  .buttonStyle(.bordered)
                }
 
                Spacer()
@@ -45,6 +48,7 @@ public struct DevicesView: View {
                } label: {
                   Label("Demo Mug", systemImage: "sparkles")
                }
+               .buttonStyle(.bordered)
             }
             Text(controller.statusMessage)
                .font(.caption)
@@ -217,6 +221,7 @@ public struct DiagnosticsView: View {
                } label: {
                   Label("Refresh GATT", systemImage: "arrow.clockwise")
                }
+               .buttonStyle(.bordered)
                .disabled(!controller.isConnected)
 
                Spacer()
@@ -226,6 +231,26 @@ public struct DiagnosticsView: View {
                   showExportSheet = true
                } label: {
                   Label("Export Redacted JSON", systemImage: "doc.text")
+               }
+               .buttonStyle(.bordered)
+            }
+            if controller.isConnected {
+               HStack {
+                  Button {
+                     Task { _ = await controller.syncDateTime() }
+                  } label: {
+                     Label("Sync Clock", systemImage: "clock.arrow.2.circlepath")
+                  }
+                  .buttonStyle(.bordered)
+
+                  Spacer()
+
+                  Button {
+                     Task { _ = await controller.claimMugUdsk() }
+                  } label: {
+                     Label("Claim Mug (UDSK)", systemImage: "key.fill")
+                  }
+                  .buttonStyle(.bordered)
                }
             }
          }
@@ -248,7 +273,7 @@ public struct DiagnosticsView: View {
                      }
                      Text(char.decodedValue)
                         .font(.caption)
-                     Text("\(char.characteristicUuid) · \(char.hexValue)")
+                     Text("\(char.characteristicUuid) · \(char.displayHex)")
                         .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
                   }

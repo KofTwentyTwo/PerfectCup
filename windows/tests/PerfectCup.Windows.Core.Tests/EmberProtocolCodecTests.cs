@@ -5,6 +5,7 @@
 
 using System.Buffers.Binary;
 using System.Text;
+using System.Text.Json;
 using PerfectCup.Windows.Core.Ember;
 
 
@@ -334,5 +335,87 @@ public class EmberProtocolCodecTests
       Assert.False(EmberProtocolCodec.TryParseHexBytes("ZZ", out _));
       Assert.False(EmberProtocolCodec.TryParseHexBytes(new string('A', 130), out _));
       Assert.False(EmberProtocolCodec.IsValidMugName("Mug\n"));
+   }
+
+
+
+   /// <summary>Loads and executes every canonical vector in shared/protocol/ember-vectors.json.</summary>
+   [Fact]
+   public void CanonicalSharedProtocolVectors_MatchCodecExactly()
+   {
+      string vectorPath = LocateSharedVectorsPath();
+      using var doc = JsonDocument.Parse(File.ReadAllText(vectorPath));
+      JsonElement root = doc.RootElement;
+
+      JsonElement services = root.GetProperty("services");
+      Assert.Equal(EmberUuids.StandardService, Guid.Parse(services.GetProperty("standard").GetString()!));
+      Assert.Equal(EmberUuids.TravelMugService, Guid.Parse(services.GetProperty("travelMug").GetString()!));
+      Assert.Equal(EmberUuids.TravelMugServiceAlt, Guid.Parse(services.GetProperty("travelMugAlt").GetString()!));
+
+      foreach(JsonElement vec in root.GetProperty("temperatureVectors").EnumerateArray())
+      {
+         Assert.True(EmberProtocolCodec.TryParseHexBytes(vec.GetProperty("hex").GetString()!, out byte[] bytes));
+         double expected = vec.GetProperty("celsius").GetDouble();
+         Assert.Equal(expected, EmberProtocolCodec.DecodeTemperatureCelsius(bytes));
+         Assert.Equal(bytes, EmberProtocolCodec.EncodeTargetTemperatureCelsius(expected));
+      }
+
+      foreach(JsonElement vec in root.GetProperty("batteryVectors").EnumerateArray())
+      {
+         Assert.True(EmberProtocolCodec.TryParseHexBytes(vec.GetProperty("hex").GetString()!, out byte[] bytes));
+         EmberBatteryInfo? info = EmberBatteryInfo.TryFromBytes(bytes);
+         Assert.NotNull(info);
+         Assert.Equal(vec.GetProperty("percent").GetInt32(), info.Value.Percent);
+         Assert.Equal(vec.GetProperty("onChargingBase").GetBoolean(), info.Value.OnChargingBase);
+         JsonElement tempProp = vec.GetProperty("temperatureCelsius");
+         Assert.Equal(tempProp.ValueKind == JsonValueKind.Null ? null : tempProp.GetDouble(), info.Value.TemperatureCelsius);
+      }
+
+      foreach(JsonElement vec in root.GetProperty("firmwareVectors").EnumerateArray())
+      {
+         Assert.True(EmberProtocolCodec.TryParseHexBytes(vec.GetProperty("hex").GetString()!, out byte[] bytes));
+         EmberFirmwareInfo? fw = EmberFirmwareInfo.TryFromBytes(bytes);
+         Assert.NotNull(fw);
+         Assert.Equal(vec.GetProperty("firmwareVersion").GetInt32(), fw.Value.FirmwareVersion);
+         Assert.Equal(vec.GetProperty("hardwareVersion").GetInt32(), fw.Value.HardwareVersion);
+         Assert.Equal(vec.GetProperty("bootloaderVersion").GetInt32(), fw.Value.BootloaderVersion);
+      }
+
+      foreach(JsonElement vec in root.GetProperty("mugMetaVectors").EnumerateArray())
+      {
+         Assert.True(EmberProtocolCodec.TryParseHexBytes(vec.GetProperty("hex").GetString()!, out byte[] bytes));
+         EmberMugMeta? meta = EmberMugMeta.TryFromBytes(bytes);
+         Assert.NotNull(meta);
+         Assert.Equal(vec.GetProperty("mugIdBase64").GetString(), meta.Value.MugId);
+         Assert.Equal(vec.GetProperty("serialNumber").GetString(), meta.Value.SerialNumber);
+      }
+
+      foreach(JsonElement vec in root.GetProperty("ledColorVectors").EnumerateArray())
+      {
+         Assert.True(EmberProtocolCodec.TryParseHexBytes(vec.GetProperty("hex").GetString()!, out byte[] bytes));
+         EmberLedColor? led = EmberLedColor.TryFromBytes(bytes);
+         Assert.NotNull(led);
+         Assert.Equal(vec.GetProperty("rgbaHex").GetString(), led.Value.ToRgbaHex());
+      }
+   }
+
+
+
+   /// <summary>Walks upward from the test assembly directory to locate shared/protocol/ember-vectors.json.</summary>
+   private static string LocateSharedVectorsPath()
+   {
+      DirectoryInfo? current = new(AppContext.BaseDirectory);
+      while(current is not null)
+      {
+         string candidate = Path.Combine(current.FullName, "shared", "protocol", "ember-vectors.json");
+         if(File.Exists(candidate))
+         {
+            return candidate;
+         }
+
+         current = current.Parent;
+      }
+
+      throw new FileNotFoundException("Could not locate shared/protocol/ember-vectors.json.");
    }
 }

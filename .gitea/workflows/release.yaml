@@ -1,12 +1,15 @@
 ---
-# Gitea multi-platform release pipeline for PerfectCup (all CI/CD runs exclusively on git.kof22.com).
+# Gitea multi-platform atomic release pipeline for PerfectCup (all CI/CD runs exclusively on git.kof22.com).
 # Pushing a protected v* tag on main:
 # 1. Runs lint + security gates.
-# 2. Builds, tests (100% coverage + fuzz), Authenticode-signs via Azure Artifact Signing, packs
-#    Velopack Setup.exe, per-user MSI, portable ZIP, update feed, CLI ZIP, CycloneDX 1.6 SBOMs,
-#    and SHA256SUMS, publishes the Gitea release, and opens a Scoop bucket PR on stable tags.
-# 3. On kof-macos-arm64 (Grogu), builds & tests macOS + iOS/iPadOS, packages the arm64 DMG
-#    (and signed iOS archive when APPLE_TEAM_ID is configured), and attaches SHA256SUMS-macos.
+# 2. release-windows: builds, tests (100% coverage + fuzz), Authenticode-signs via Azure Artifact Signing,
+#    packs Velopack Setup.exe, per-user MSI, portable ZIP, update feed, CLI ZIP, CycloneDX 1.6 SBOMs,
+#    and SHA256SUMS, and stages them into a DRAFT Gitea release (never partially published).
+# 3. release-apple (kof-macos-arm64 / Grogu): runs Swift Core + macOS + CLI tests, packages arm64
+#    PerfectCup.app (with AppIcon.icns + bundled `perfectcup` CLI), builds arm64 DMG + standalone CLI
+#    tarball, archives iOS/iPadOS, and attaches DMG + CLI tarball + SHA256SUMS-macos to the same draft.
+# 4. publish-release: verifies complete Windows + Apple asset inventory on the draft, publishes the
+#    release atomically (`draft = false`), and opens the Scoop bucket PR on stable tags.
 name: release
 
 'on':
@@ -34,11 +37,10 @@ jobs:
       runner-labels: kof-windows-amd64,kof-macos-arm64
       sbom: true
 
-  release:
+  release-windows:
     needs: [lint, security]
     permissions:
       contents: write
-      pull-requests: write
     runs-on: kof-windows-amd64
     timeout-minutes: 90
     env:
@@ -57,29 +59,66 @@ jobs:
       - uses: builtin:checkout
         with:
           persist-credentials: false
-      - name: Build, sign, verify, publish Gitea release, and update Scoop bucket
+      - name: Build, sign, verify, and stage Windows assets into draft Gitea release
         shell: pwsh
-        run: pwsh -NoProfile -File ./.gitea/scripts/Release.ps1
+        run: pwsh -NoProfile -File ./.gitea/scripts/Release.ps1 -DraftOnly
 
   release-apple:
-    needs: [release]
+    needs: [release-windows]
     permissions:
       contents: write
-    uses: self:KofTwentyTwo/ci-workflows/.gitea/workflows/macos.yaml@6d0b70f5102647adc6d12045aab49001985e37f4
-    with:
-      runner: kof-macos-arm64
-      checksums: SHA256SUMS-macos
-      artifacts: |
-        out/PerfectCup-*-macos-arm64.dmg
-      commands: |
-        VERSION="${GITHUB_REF_NAME#v}"
-        (cd apple && swift test)
-        (cd macos && swift test)
-        RELEASE_BUNDLE_ID=com.kof22.PerfectCup \
-          DEVELOPER_ID_APPLICATION="${{ vars.APPLE_DEVELOPER_ID_APPLICATION }}" \
-          bash macos/scripts/mac-package.sh build "$VERSION"
-        APP_PATH="$(find "$PWD/out" -maxdepth 2 -name PerfectCup.app -print -quit)"
-        DEVELOPER_ID_APPLICATION="${{ vars.APPLE_DEVELOPER_ID_APPLICATION }}" \
-          NOTARYTOOL_PROFILE="${{ vars.APPLE_NOTARYTOOL_PROFILE }}" \
-          bash macos/scripts/mac-package.sh dmg "$APP_PATH" "$PWD/out/PerfectCup-${VERSION}-macos-arm64.dmg"
-        bash ios/scripts/ios-archive.sh "$VERSION" "${GITHUB_RUN_NUMBER:-1}"
+    runs-on: kof-macos-arm64
+    timeout-minutes: 60
+    env:
+      CI: 'true'
+      TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+      APPLE_DEVELOPER_ID_APPLICATION: ${{ vars.APPLE_DEVELOPER_ID_APPLICATION }}
+      APPLE_NOTARYTOOL_PROFILE: ${{ vars.APPLE_NOTARYTOOL_PROFILE }}
+      APPLE_REQUIRE_DEVELOPER_ID: ${{ vars.APPLE_REQUIRE_DEVELOPER_ID }}
+    steps:
+      - uses: builtin:checkout
+        with:
+          persist-credentials: false
+      - name: Test, package macOS DMG + CLI + iOS archive, and attach to draft release
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          (cd apple && swift test)
+          (cd macos && swift test)
+          APP_PATH_FILE="$(mktemp)"
+          trap 'rm -f "$APP_PATH_FILE"' EXIT
+          RELEASE_BUNDLE_ID=com.kof22.PerfectCup \
+            DEVELOPER_ID_APPLICATION="${APPLE_DEVELOPER_ID_APPLICATION:-}" \
+            REQUIRE_DEVELOPER_ID="${APPLE_REQUIRE_DEVELOPER_ID:-0}" \
+            PRINT_APP_PATH_FILE="$APP_PATH_FILE" \
+            bash macos/scripts/mac-package.sh build "$VERSION"
+          APP_PATH="$(cat "$APP_PATH_FILE")"
+          DMG_PATH="$PWD/out/PerfectCup-${VERSION}-macos-arm64.dmg"
+          CLI_ARCHIVE="$PWD/out/PerfectCup-${VERSION}-cli-macos-arm64.tar.gz"
+          DEVELOPER_ID_APPLICATION="${APPLE_DEVELOPER_ID_APPLICATION:-}" \
+            NOTARYTOOL_PROFILE="${APPLE_NOTARYTOOL_PROFILE:-}" \
+            REQUIRE_DEVELOPER_ID="${APPLE_REQUIRE_DEVELOPER_ID:-0}" \
+            bash macos/scripts/mac-package.sh dmg "$APP_PATH" "$DMG_PATH"
+          bash macos/scripts/mac-package.sh cli-archive "$APP_PATH" "$CLI_ARCHIVE"
+          bash ios/scripts/ios-archive.sh "$VERSION" "${GITHUB_RUN_NUMBER:-1}"
+          CHECKSUMS=SHA256SUMS-macos bash macos/scripts/upload-draft-assets.sh "$DMG_PATH" "$CLI_ARCHIVE"
+
+  publish-release:
+    needs: [release-windows, release-apple]
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: kof-windows-amd64
+    timeout-minutes: 30
+    env:
+      CI: 'true'
+      TOKEN: ${{ github.token }}
+    steps:
+      - uses: builtin:checkout
+        with:
+          persist-credentials: false
+      - name: Verify complete cross-platform draft, publish atomically, and update Scoop bucket
+        shell: pwsh
+        run: pwsh -NoProfile -File ./.gitea/scripts/Release.ps1 -PublishDraft

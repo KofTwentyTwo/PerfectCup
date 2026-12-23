@@ -3,49 +3,42 @@
 <!-- K22-SDLC-03. Update in any pull request that changes the attack surface, and review
      in every MINOR/MAJOR release checklist (K22-SEC-30). Method: data flow + STRIDE. -->
 
-- **Version reviewed:** 0.3.0 · **Last reviewed:** 2026-12-17
+- **Version reviewed:** 0.5.0 · **Last reviewed:** 2026-12-23
 
 ## 1. What the product is and does
 
-PerfectCup is a Windows desktop application (WinUI 3, .NET 10) installed per user with
-Velopack and updating anonymously from its public Gitea Releases
-(`https://git.kof22.com/KofTwentyTwo/PerfectCup.Windows`). It discovers, pairs with, monitors, and
-controls Ember Bluetooth Low Energy (BLE) coffee mugs directly over Windows Runtime
-Bluetooth APIs, renders live temperature and connection state in the Windows system tray
-with a quick-control flyout, and provides a full device state and raw GATT debugging
-window. It has no cloud or telemetry backend; all data stays on the user's PC.
+PerfectCup is a cross-platform Ember Bluetooth Low Energy (BLE) smart mug companion covering:
 
-Automatic connections use a fresh Windows pairing enumeration. Cached names and
-previous scan results cannot authorize an automatic connection. Each simultaneous
-connection has its own transport, telemetry and command state. Only the selected
-mug receives desktop commands. Low-battery alert state is stored locally by
-Bluetooth address alongside the saved mug names. Treat settings as private.
+- **Windows 10/11 (x64):** WinUI 3 desktop + system tray app (`PerfectCup.Windows.exe`) and full-parity CLI (`perfectcup-windows.exe`) over `PerfectCup.Windows.Core`, distributed as Authenticode-signed Velopack `Setup.exe`, per-user `.msi`, Portable ZIP, CLI ZIP, and Scoop bucket from `https://git.kof22.com/KofTwentyTwo/PerfectCup`.
+- **macOS (Apple silicon, macOS 14+):** Native SwiftUI menu bar + desktop app (`PerfectCup.app`) and full-parity CLI (`perfectcup`) over `PerfectCupCore`, distributed as signed `.dmg` and standalone CLI tarball on Gitea Releases and via `KofTwentyTwo/homebrew-tap`.
+- **iPhone & iPad (iOS / iPadOS 17+):** Universal SwiftUI app (`com.kof22.perfectcup.mobile`) over `PerfectCupCore` distributed via Apple TestFlight / App Store Connect.
+
+Every platform runs 100% locally over OS BLE APIs (WinRT Bluetooth LE / Apple CoreBluetooth) with no cloud backend or telemetry collection.
 
 ## 2. Actors and components
 
 | Actor or component | Description | Trust level |
 | --- | --- | --- |
 | User | The person running PerfectCup | Trusted for their own data and paired mug |
-| WinUI shell (`PerfectCup.Windows.exe`) | Debug window, tray icon, tray flyout, WinRT BLE transport, Gitea updater, toasts, startup registration | Runs as the user |
-| Command line (`perfectcup-windows.exe`) | Scriptable CLI head over Core (`CliApp`) and headless WinRT BLE transport | Runs as the user |
-| Core (`PerfectCup.Windows.Core`) | Ember BLE protocol codec, alert evaluator, controller, settings, view models | Runs as the user |
+| Windows shell & CLI (`PerfectCup.Windows.exe`, `perfectcup-windows.exe`) | WinUI 3 app, Win32 tray icon/flyout, WinRT BLE transport, Velopack Gitea updater, CLI | Runs as the user |
+| Apple shells & CLI (`PerfectCup.app`, `perfectcup`, iOS app) | SwiftUI apps, macOS menu bar & CLI, CoreBluetooth transport, `UserNotifications` | Runs as the user (sandboxed on iOS) |
+| Shared Cores (`PerfectCup.Windows.Core`, `PerfectCupCore`) | Ember BLE protocol codecs verified against `shared/protocol/ember-vectors.json`, target coordinators, alert evaluators, battery endurance trackers | Runs as the user |
 | Nearby BLE devices | Ember mugs and arbitrary unauthenticated BLE advertisers in radio range | Untrusted binary input |
-| AppKit packages | Shell services: logging, settings, updates, splash, About | Pinned, locked, audited |
-| Gitea Releases (`git.kof22.com`) | Update feed, signed installers, Scoop archives, and `SHA256SUMS` | Self-hosted HTTPS server |
+| Gitea Releases (`git.kof22.com`) | Atomic cross-platform signed releases, update feed, Scoop manifests, SBOMs, `SHA256SUMS` / `SHA256SUMS-macos` | Self-hosted HTTPS server |
 
 ## 3. Data flow and trust boundaries
 
 ```mermaid
 flowchart LR
-    ble(["Nearby BLE Devices<br/>(Advertisements &amp; GATT)"]) -- BLE Radio --> winrt[WinRtEmberBluetoothTransport]
-    user([User]) --> shell[PerfectCup.Windows.exe<br/>Debug Window &amp; Tray Flyout]
-    winrt --> core[PerfectCup.Windows.Core<br/>EmberProtocolCodec &amp; Controller]
-    shell --> core
-    core --> data[("%LOCALAPPDATA%\perfectcup-windows<br/>settings.json · battery-endurance.json · logs")]
-    shell -- HTTPS --> gitea[(Gitea Releases<br/>git.kof22.com)]
-    subgraph machine [Trust boundary: the user's machine and account]
-        winrt
-        shell
+    ble(["Nearby BLE Devices<br/>(Advertisements &amp; GATT)"]) -- BLE Radio --> transport[Platform BLE Transport<br/>WinRT BLE / CoreBluetooth]
+    user([User]) --> ui[Desktop / Mobile UI &amp; CLI]
+    transport --> core[Shared Core<br/>Protocol Codec &amp; Controller]
+    ui --> core
+    core --> data[("User-Local App Data<br/>settings.json · battery-endurance.json · logs")]
+    ui -- HTTPS --> gitea[(Gitea Releases<br/>git.kof22.com)]
+    subgraph machine [Trust boundary: the user's device and account]
+        transport
+        ui
         core
         data
     end
@@ -55,41 +48,40 @@ flowchart LR
 
 | Interface | Direction | Data | Authenticated? | Validated where? |
 | --- | --- | --- | --- | --- |
-| BLE advertisements (manufacturer data, local name, service UUIDs) | In | Binary frames from any nearby BLE device | Unauthenticated | `EmberProtocolCodec.DecodeModelInfo` (length/bounds checks, non-throwing) |
-| BLE GATT characteristics & push notifications | In/out | Binary telemetry, temperatures, LED RGBA, mug name, clock, DSK/UDSK | OS BLE link / pairing | `EmberProtocolCodec`, `EmberBatteryInfo`, `EmberFirmwareInfo`, `EmberMugMeta`, `EmberLedColor` (strict bounds checks, fuzzed) |
-| Window and tray controls | In | Target temperature, unit, presets, hex LED color, mug name | Signed-in user | `EmberProtocolCodec.EncodeTargetTemperatureCelsius` (0 or 49-63 C), `IsValidMugName` (1-16 ASCII allowlist, `NonBacktracking` regex), `EmberLedColor.TryParseHex` |
-| `settings.json` | In/out | Preferences, last mug address, presets | User profile ACLs | `SettingsStore` source-generated JSON + `AppSettings.Sanitize` |
-| Activity log files | Out | Operational messages | User profile ACLs | DSK/UDSK values are never logged (`K22-CODE-21`) |
-| Clipboard debug JSON export | Out | Redacted device snapshot | User-initiated | `EmberMugController.BuildDebugJson` redacts DSK/UDSK fields and raw GATT bytes |
-| Update feed (Gitea Releases over HTTPS) | In | Release metadata and packages | TLS + Velopack hashes | Velopack (`GiteaSource`) |
+| BLE advertisements (manufacturer data, local name, service UUIDs) | In | Binary frames from any nearby BLE device | Unauthenticated | `EmberProtocolCodec.DecodeModelInfo` / `decodeModelInfo` (length/bounds checks, non-throwing, fuzzed) |
+| BLE GATT characteristics & push notifications | In/out | Binary telemetry, temperatures, LED RGBA, mug name, clock, DSK/UDSK | OS BLE link / pairing | C# & Swift `EmberProtocolCodec` validated against `shared/protocol/ember-vectors.json` + 3,000-case fuzz suites |
+| UI, tray/menu bar, and CLI controls | In | Target temperature, unit, presets, hex LED color, mug name, raw GATT | Signed-in user | Both cores enforce `0` (off) or `49.0–63.0 °C` (including raw writes), `1–16` ASCII allowlist for mug names, strict hex parsing |
+| Local `settings.json` & `battery-endurance.json` | In/out | Preferences, last mug ID/address, presets, endurance trials | OS user profile / sandbox ACLs | Sanitized on load & save; CLI runs with `persistAlertState: false` so alert state is not mutated unexpectedly |
+| Activity logs, GATT UI & JSON diagnostics export | Out | Operational messages & redacted snapshots | User-initiated | DSK/UDSK are ALWAYS redacted (`[REDACTED]`) in logs, GATT UI (`displayHex`), CLI `read-raw`/`write-raw`, and JSON exports; personal/device identifiers (mug name, MAC/UUID, serial, mug ID, last location) are redacted by default unless `--include-identifiers` / `includeIdentifiers: true` is explicitly passed |
+| Update & distribution feeds (`git.kof22.com`, Homebrew, Scoop, TestFlight) | In | Release artifacts, SBOMs, checksums | TLS + platform code signing | Authenticode (`signtool verify /pa /all /v`), Apple codesign/notarization, `SHA256SUMS` / `SHA256SUMS-macos` |
 
 ## 5. Assets
 
-- Integrity of the installed desktop app and its update channel.
-- Safe operation of the user's physical Ember mug (preventing out-of-range temperature writes).
-- Confidentiality of mug DSK/UDSK authentication keys in logs and exported diagnostic snapshots.
-- Availability of the desktop UI and tray icon in the presence of malformed nearby BLE traffic.
+- Integrity of installed Windows, macOS, and iOS binaries, CLIs, and update channels.
+- Safe physical operation of the user's Ember mug (preventing out-of-range temperature writes via UI, CLI, or raw GATT).
+- Confidentiality of mug DSK/UDSK authentication keys and user-identifying device metadata in logs, diagnostics UI, and exported JSON.
+- Availability and stability of UI/CLI/BLE sessions in the presence of malformed nearby BLE traffic, slow GATT writes, or unexpected disconnects.
 
 ## 6. Threats (STRIDE)
 
 | # | Boundary / component | Category | Threat | Likelihood | Impact | Mitigation | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| T1 | Update feed | Tampering | Malicious update served to installed copies | Low | Critical | Updates only over HTTPS from `git.kof22.com`; Velopack verifies package hashes; release pipeline Authenticode-signs all owned binaries and installers (`signtool verify /pa /all /v`) and publishes `SHA256SUMS` (note: Velopack itself checks hashes rather than Authenticode signatures during in-app apply, per `gclo` ADR-0009) | Mitigated (residual host trust accepted) |
-| T2 | BLE advertisements & GATT reads | Denial of service / Tampering | Malformed or adversarial BLE packets from nearby devices crash the decoder or inject invalid state | Medium | Medium | All decoders in `EmberProtocolCodec` validate lengths and ranges without throwing, clamp battery/timezone bounds, use `NonBacktracking` regex, and are gated by deterministic fuzz tests (`K22-TEST-25`) | Mitigated |
-| T3 | GATT write path | Tampering / Safety | Out-of-range temperature or invalid mug name written to mug hardware | Low | Medium | Raw writes and `EncodeTargetTemperatureCelsius` enforce 0 (off) or 49.0-63.0 C; `IsValidMugName` enforces 1-16 allowed ASCII characters | Mitigated |
-| T4 | Logs & Debug JSON | Information disclosure | Mug DSK/UDSK authentication keys leak into log files or shared bug reports | Medium | Low | DSK/UDSK are never logged, masked in the GATT list and hidden by default in the inspector and raw editor, and replaced with `[REDACTED]` in `BuildDebugJson()` | Mitigated |
-| T5 | Settings file | Tampering | Crafted `settings.json` crashes the app or sets unsafe preset temperatures | Low | Low | Source-generated JSON deserialization, `AppSettings.Sanitize` and `TemperaturePreset.Sanitize` clamp all ranges, defaults on failure | Mitigated |
-| T6 | Install folder | Elevation of privilege | DLL planting next to the exe | Low | High | Per-user install under `%LOCALAPPDATA%` owned by the user; no loading from working directory | Mitigated |
-| T7 | WinUI & Win32 tray shell | Denial of service | Unhandled UI exception closes the app or leaks GDI tray icon handles | Medium | Low | AppKit crash net catches UI exceptions; `TrayIconManager` disposes every previous `HICON` and GDI bitmap cleanly | Mitigated |
+| T1 | Release & update pipeline | Tampering | Partial or unsigned release exposed to users | Low | Critical | Atomic draft-then-publish workflow verifies complete Windows + Apple asset sets before flipping `draft = false`; Windows owned binaries/installers verified with `signtool verify /pa /all /v`; macOS bundles sealed and checked with `codesign --verify --deep --strict`; `SHA256SUMS` + `SHA256SUMS-macos` + CycloneDX 1.6 SBOMs published | Mitigated |
+| T2 | BLE advertisements & GATT reads | Denial of service / Tampering | Malformed nearby BLE frames crash decoders or corrupt live state | Medium | Medium | Non-throwing bounds-checked C# and Swift decoders verified against canonical `shared/protocol/ember-vectors.json` and 3,000-case deterministic fuzz suites on both platforms | Mitigated |
+| T3 | GATT write path (UI, CLI, raw) | Tampering / Safety | Out-of-range temperature or invalid mug name written to hardware | Low | Medium | Both C# and Swift cores reject non-zero targets outside `49.0–63.0 °C` and non-allowlisted mug names on both typed and raw GATT writes; multi-mug CLI mutations fail closed without `--device` | Mitigated |
+| T4 | Diagnostics UI, logs & JSON exports | Information disclosure | DSK/UDSK keys or personal device identifiers leak in screenshots or bug reports | Medium | Low | DSK/UDSK masked as `[REDACTED]` in GATT UI (`displayHex`), protocol traces, CLI output, and JSON exports; personal identifiers redacted by default in `BuildDebugJson()` / `exportRedactedDiagnosticsJSON()` | Mitigated |
+| T5 | CoreBluetooth / WinRT async lifecycle | Denial of service | Hung continuations, stale callbacks across disconnects, or poll/write races | Medium | Medium | Session-scoped generation guards, explicit connect/discovery/GATT timeouts, serialized GATT queues, and stale-poll rejection in both Windows and Apple cores | Mitigated |
+| T6 | Local settings & install folder | Tampering / EoP | Malformed `settings.json` or DLL planting | Low | High | Per-user install under `%LOCALAPPDATA%` / `/Applications`; strict settings sanitization on load/save; persistence errors surfaced instead of silently dropped | Mitigated |
 
 ## 7. Accepted risks
 
-- In-app Velopack updates trust HTTPS transport and the `git.kof22.com` release server (Authenticode signatures protect user-run installers, portable archives, and Scoop installs; Velopack verifies SHA hashes during in-app apply).
-- Ember mugs use unauthenticated BLE advertisements for discovery; pairing is user-initiated and automatic reconnection is limited to mugs paired in Windows.
+- In-app Velopack updates trust HTTPS transport and `git.kof22.com` (Authenticode signatures protect user-run installers, portable archives, and Scoop installs; Velopack verifies SHA hashes during in-app apply).
+- Ember mugs use unauthenticated BLE advertisements for discovery; pairing is user-initiated and automatic reconnection only targets previously paired/connected mugs.
 
 ## 8. Review log
 
 | Date | Version | Reviewer | Changes |
 | --- | --- | --- | --- |
-| 2026-12-17 | 0.3.0 | Codex release review | Reviewed temperature steps, preset writes and active mug selection. Commands retain the shared controller bounds. Copy version excludes mug data. Private UI tests use simulated transport and separate data directories. The desktop shares the Windows account and is not a security boundary. The package checks require the tray XAML resource. |
-| 2026-12-12 | 0.1.0-dev | maintainer | Initial PerfectCup threat model covering BLE advertisements, GATT protocol parsing, DSK/UDSK redaction, and Win32 tray shell |
+| 2026-12-23 | 0.5.0 | Full monorepo audit & hardening | Expanded threat model to cover unified Windows + macOS + iOS monorepo, full-parity Windows & macOS CLIs, Apple CoreBluetooth session/timeout hardening, DSK/UDSK hex redaction in Apple Diagnostics UI, default identifier redaction in JSON exports, and atomic draft-then-publish cross-platform releases. |
+| 2026-12-17 | 0.3.0 | Codex release review | Reviewed temperature steps, preset writes and active mug selection. |
+| 2026-12-12 | 0.1.0-dev | maintainer | Initial PerfectCup Windows threat model. |

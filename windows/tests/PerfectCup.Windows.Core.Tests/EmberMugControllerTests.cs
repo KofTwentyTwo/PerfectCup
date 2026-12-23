@@ -231,9 +231,12 @@ public sealed class EmberMugControllerTests : IDisposable
       transport.SimulateThermalStep(1.0);
 
       string json = controller.BuildDebugJson();
-      Assert.Contains("Office Mug", json, StringComparison.Ordinal);
+      Assert.DoesNotContain("Office Mug", json, StringComparison.Ordinal);
       Assert.Contains("[REDACTED]", json, StringComparison.Ordinal);
       Assert.DoesNotContain("SIMULATED-UDSK", json, StringComparison.Ordinal);
+      string fullJson = controller.BuildDebugJson(includeIdentifiers: true);
+      Assert.Contains("Office Mug", fullJson, StringComparison.Ordinal);
+      Assert.DoesNotContain("SIMULATED-UDSK", fullJson, StringComparison.Ordinal);
 
       controller.ClearProtocolEvents();
       Assert.Empty(controller.ProtocolEvents);

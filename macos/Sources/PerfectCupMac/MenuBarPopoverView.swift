@@ -9,6 +9,20 @@ import SwiftUI
 struct MenuBarPopoverView: View {
    @Bindable var controller: EmberMugController
    @Environment(\.openWindow) private var openWindow
+   @State private var coordinator: TargetAdjustmentCoordinator?
+
+   private var effectiveTargetCelsius: Double? {
+      coordinator?.effectiveTargetCelsius ?? controller.targetTempCelsius
+   }
+
+   private var effectiveTargetDisplay: String {
+      if let target = effectiveTargetCelsius {
+         return target <= 0
+            ? "Heater Off"
+            : EmberProtocolCodec.formatTemperature(target, unit: controller.temperatureUnit)
+      }
+      return controller.targetTempDisplay
+   }
 
    var body: some View {
       VStack(alignment: .leading, spacing: 12) {
@@ -34,12 +48,13 @@ struct MenuBarPopoverView: View {
          if controller.isConnected {
             HStack(spacing: 12) {
                Button {
-                  adjustTarget(deltaCelsius: -0.5)
+                  ensureCoordinator().stepTarget(steps: -1, unit: controller.temperatureUnit)
                } label: {
                   Image(systemName: "minus.circle.fill")
                      .font(.title2)
                }
                .buttonStyle(.plain)
+               .disabled((effectiveTargetCelsius ?? 0) <= TemperaturePreset.minCelsius)
                .accessibilityLabel("Decrease target temperature")
 
                Spacer()
@@ -49,7 +64,7 @@ struct MenuBarPopoverView: View {
                      .font(.system(size: 32, weight: .bold, design: .rounded))
                      .monospacedDigit()
                      .foregroundStyle(PerfectCupTheme.accentColor(for: controller.liquidState, isConnected: true))
-                  Text("Target: \(controller.targetTempDisplay)")
+                  Text("Target: \(effectiveTargetDisplay)")
                      .font(.caption)
                      .foregroundStyle(.secondary)
                }
@@ -57,20 +72,29 @@ struct MenuBarPopoverView: View {
                Spacer()
 
                Button {
-                  adjustTarget(deltaCelsius: 0.5)
+                  ensureCoordinator().stepTarget(steps: 1, unit: controller.temperatureUnit)
                } label: {
                   Image(systemName: "plus.circle.fill")
                      .font(.title2)
                }
                .buttonStyle(.plain)
+               .disabled((effectiveTargetCelsius ?? 0) <= 0 || (effectiveTargetCelsius ?? 0) >= TemperaturePreset.maxCelsius)
                .accessibilityLabel("Increase target temperature")
             }
             .padding(.vertical, 6)
 
+            if let errorMessage = coordinator?.lastError, !errorMessage.isEmpty {
+               Text(errorMessage)
+                  .font(.caption2)
+                  .foregroundStyle(.red)
+                  .fixedSize(horizontal: false, vertical: true)
+            }
+
             HStack(spacing: 6) {
                ForEach(controller.settings.presets) { preset in
                   Button {
-                     Task { await controller.applyPreset(preset) }
+                     let active = ensureCoordinator()
+                     Task { _ = await active.commitImmediateTarget(preset.temperatureCelsius) }
                   } label: {
                      VStack(spacing: 2) {
                         Text(preset.name)
@@ -88,9 +112,12 @@ struct MenuBarPopoverView: View {
 
             HStack(spacing: 8) {
                Button {
-                  Task { await controller.toggleHeater() }
+                  let active = ensureCoordinator()
+                  let nextTarget = (effectiveTargetCelsius ?? 0) > 0 ? 0.0 : controller.lastActiveTargetCelsius
+                  Task { _ = await active.commitImmediateTarget(nextTarget) }
                } label: {
-                  Label(controller.heaterActionLabel, systemImage: controller.isHeaterOn ? "flame.slash" : "flame.fill")
+                  let isOn = (effectiveTargetCelsius ?? 0) > 0
+                  Label(isOn ? "Turn Heater Off" : "Resume Heating", systemImage: isOn ? "flame.slash" : "flame.fill")
                      .frame(maxWidth: .infinity)
                }
                .buttonStyle(.bordered)
@@ -114,6 +141,24 @@ struct MenuBarPopoverView: View {
                .buttonStyle(.borderedProminent)
                .tint(PerfectCupTheme.brandStart)
                .disabled(controller.isScanning)
+
+               if !controller.discoveredMugs.isEmpty {
+                  ForEach(controller.discoveredMugs.prefix(3)) { mug in
+                     Button {
+                        Task { await controller.connect(deviceId: mug.id) }
+                     } label: {
+                        HStack {
+                           Text(mug.localName)
+                              .lineLimit(1)
+                           Spacer()
+                           Text("Connect")
+                              .font(.caption)
+                              .foregroundStyle(.secondary)
+                        }
+                     }
+                     .buttonStyle(.bordered)
+                  }
+               }
 
                Button {
                   Task { await controller.connectDemoMug() }
@@ -142,12 +187,51 @@ struct MenuBarPopoverView: View {
       }
       .padding(14)
       .frame(width: 280)
+      .onAppear { syncSession() }
+      .onChange(of: controller.connectionGeneration) { _, _ in syncSession() }
+      .onChange(of: controller.isConnected) { _, _ in syncSession() }
+      .onChange(of: controller.targetTempCelsius) { _, newValue in
+         coordinator?.updateConfirmedTarget(
+            newValue,
+            deviceId: controller.connectedDeviceId,
+            generation: controller.connectionGeneration
+         )
+      }
+      .onDisappear {
+         if let active = coordinator {
+            Task { _ = await active.flush() }
+         }
+      }
    }
 
-   private func adjustTarget(deltaCelsius: Double) {
-      let base = (controller.targetTempCelsius ?? TemperaturePreset.defaultCelsius)
-      let activeBase = base > 0 ? base : TemperaturePreset.defaultCelsius
-      let clamped = min(max(((activeBase + deltaCelsius) * 2.0).rounded() / 2.0, TemperaturePreset.minCelsius), TemperaturePreset.maxCelsius)
-      Task { await controller.setTargetTemperatureCelsius(clamped) }
+   @discardableResult
+   private func ensureCoordinator() -> TargetAdjustmentCoordinator {
+      if let coordinator {
+         return coordinator
+      }
+      let created = controller.createTargetCoordinator()
+      coordinator = created
+      return created
+   }
+
+   private func syncSession() {
+      let active = ensureCoordinator()
+      if controller.isConnected && !controller.connectedDeviceId.isEmpty {
+         if active.sessionDeviceId != controller.connectedDeviceId || active.sessionGeneration != controller.connectionGeneration {
+            active.resetForSession(
+               deviceId: controller.connectedDeviceId,
+               generation: controller.connectionGeneration,
+               confirmedTargetCelsius: controller.targetTempCelsius
+            )
+         } else {
+            active.updateConfirmedTarget(
+               controller.targetTempCelsius,
+               deviceId: controller.connectedDeviceId,
+               generation: controller.connectionGeneration
+            )
+         }
+      } else {
+         active.resetDisconnected()
+      }
    }
 }

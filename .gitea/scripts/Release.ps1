@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+﻿#Requires -Version 7.4
 # Copyright (c) 2026 James Maes (KofTwentyTwo)
 # SPDX-License-Identifier: MIT
 
@@ -21,11 +21,19 @@ Runs on the kof-windows-amd64 Gitea host runner when a v* tag is pushed:
    bucket/perfectcup-windows-cli.json on main.
 #>
 [CmdletBinding()]
-param()
+param(
+   [switch] $DraftOnly,
+   [switch] $PublishDraft
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
+
+if($DraftOnly -and $PublishDraft)
+{
+   throw 'Specify at most one of -DraftOnly or -PublishDraft.'
+}
 
 <#
 .SYNOPSIS
@@ -163,17 +171,13 @@ $prerelease = $version.Contains('-')
 $channel = if($prerelease) { 'dev' } else { 'stable' }
 $appId = if($prerelease) { 'perfectcup-windows-dev' } else { 'perfectcup-windows' }
 
-# Fail closed before building: every Azure Artifact Signing input and caller rule must pass.
-pwsh -NoProfile -File ./windows/build/Assert-ReleaseSigning.ps1 -RequireClientSecret
 if([string]::IsNullOrWhiteSpace($env:TOKEN))
 {
    throw 'Missing repository job token for Gitea release publication.'
 }
 
-# Keep credentials out of restore, tests and tools that do not need them.
-$signingSecret = $env:AZURE_CLIENT_SECRET
 $releaseToken = $env:TOKEN
-Remove-Item Env:AZURE_CLIENT_SECRET, Env:TOKEN
+Remove-Item Env:TOKEN
 
 # Releases are cut from main only.
 git fetch --quiet origin refs/heads/main:refs/remotes/origin/main
@@ -183,6 +187,75 @@ if((git rev-parse --is-shallow-repository) -eq 'true')
 }
 git merge-base --is-ancestor $env:GITHUB_SHA origin/main
 Write-Output "OK: $tag is contained in main."
+
+$api = "$env:GITHUB_SERVER_URL/api/v1/repos/$env:GITHUB_REPOSITORY"
+$headers = @{ Authorization = "token $releaseToken" }
+
+# Atomic cross-platform finalization: verify all Windows + Apple assets exist on the draft,
+# flip draft -> published once, and open the Scoop bucket PR on stable tags.
+if($PublishDraft)
+{
+   $releases = @(Invoke-RestMethod -Method Get -Headers $headers "$api/releases?limit=50")
+   $draft = $releases | Where-Object { $_.tag_name -eq $tag } | Select-Object -First 1
+   if(-not $draft)
+   {
+      throw "No draft Gitea release found for tag '$tag'."
+   }
+
+   $assetNames = @($draft.assets | ForEach-Object { $_.name })
+   $requiredPatterns = @(
+      'SHA256SUMS',
+      'SHA256SUMS-macos',
+      '*-Setup.exe',
+      '*.msi',
+      '*-Portable.zip',
+      "$appId-cli-win-x64-$version.zip",
+      "PerfectCup-$version-macos-arm64.dmg",
+      "PerfectCup-$version-cli-macos-arm64.tar.gz"
+   )
+   foreach($pattern in $requiredPatterns)
+   {
+      if(-not ($assetNames | Where-Object { $_ -like $pattern }))
+      {
+         throw "Draft release '$tag' is missing required asset matching '$pattern'. Present: $($assetNames -join ', ')"
+      }
+   }
+
+   $null = Invoke-RestMethod -Method Patch -Headers $headers -ContentType 'application/json' -Body (@{ draft = $false } | ConvertTo-Json) "$api/releases/$($draft.id)"
+   Write-Output "Published atomic cross-platform release $tag to $($draft.html_url)"
+
+   if(-not $prerelease)
+   {
+      $verifyDir = Join-Path ($env:RUNNER_TEMP ?? [IO.Path]::GetTempPath()) "publish-verify-$env:GITHUB_RUN_ID"
+      New-Item -ItemType Directory -Force -Path $verifyDir | Out-Null
+      $portableAsset = $draft.assets | Where-Object { $_.name -like '*-Portable.zip' } | Select-Object -First 1
+      $cliAsset = $draft.assets | Where-Object { $_.name -eq "$appId-cli-win-x64-$version.zip" } | Select-Object -First 1
+      $portablePath = Join-Path $verifyDir $portableAsset.name
+      $cliPath = Join-Path $verifyDir $cliAsset.name
+      Invoke-WebRequest -Headers $headers -Uri $portableAsset.browser_download_url -OutFile $portablePath
+      Invoke-WebRequest -Headers $headers -Uri $cliAsset.browser_download_url -OutFile $cliPath
+
+      $serverHost = ([Uri]::new($env:GITHUB_SERVER_URL)).GetLeftPart([UriPartial]::Authority)
+      pwsh -NoProfile -File ./windows/build/New-DistributionManifests.ps1 -Version $version -ArtifactKind Portable -ArtifactPath $portablePath -Repository $env:GITHUB_REPOSITORY -HomepageHost $serverHost -DownloadHost $serverHost
+      pwsh -NoProfile -File ./windows/build/New-DistributionManifests.ps1 -Version $version -ArtifactKind Cli -ArtifactPath $cliPath -Repository $env:GITHUB_REPOSITORY -HomepageHost $serverHost -DownloadHost $serverHost
+      if(Get-Command choco -ErrorAction SilentlyContinue)
+      {
+         foreach($spec in Get-ChildItem -LiteralPath artifacts/distribution/chocolatey -Recurse -Filter '*.nuspec')
+         {
+            choco pack $spec.FullName --outputdirectory artifacts/distribution
+         }
+      }
+      Publish-ScoopBucketPullRequest -Version $version -Tag $tag -ApiBase $api -Headers $headers -Token $releaseToken
+   }
+   exit 0
+}
+
+# Fail closed before building: every Azure Artifact Signing input and caller rule must pass.
+pwsh -NoProfile -File ./windows/build/Assert-ReleaseSigning.ps1 -RequireClientSecret
+
+# Keep signing credentials out of restore, tests and tools that do not need them.
+$signingSecret = $env:AZURE_CLIENT_SECRET
+Remove-Item Env:AZURE_CLIENT_SECRET
 
 # Re-run full CI gates in Release configuration before publishing (K22-CI-31).
 Push-Location windows
@@ -434,23 +507,24 @@ $sumsPath = Join-Path $tools 'SHA256SUMS'
 $releaseFiles | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name } |
    Set-Content -LiteralPath $sumsPath -Encoding ascii
 
-$api = "$env:GITHUB_SERVER_URL/api/v1/repos/$env:GITHUB_REPOSITORY"
-$headers = @{ Authorization = "token $releaseToken" }
 $notes = @"
-## PerfectCup for Windows $version
+## PerfectCup $version
 
-Download **$($setup.Name)** for a per-user install on Windows 10 or 11 (x64). Open Devices to pair your mug or try Connect Demo Mug.
+Cross-platform Ember Bluetooth LE smart mug companion for **Windows**, **macOS**, and **iPhone & iPad** — including full-parity desktop apps and CLIs.
+
+- **Windows 10/11 (x64):** Download **$($setup.Name)** for a per-user install with automatic Gitea updates, or install via Scoop (`perfectcup-windows` / `perfectcup-windows-cli`).
+- **macOS (Apple silicon, macOS 14+):** Download **PerfectCup-$version-macos-arm64.dmg** (includes the bundled `perfectcup` CLI) or **PerfectCup-$version-cli-macos-arm64.tar.gz**, or install via Homebrew (`brew install --cask perfectcup`).
 
 ### What's new
 
-- Adjust the target or choose a preset from the redesigned tray panel. The heater switch resumes your previous target.
-- Set automatic connections and low battery alerts in **Settings** (Ctrl+,). Muting preserves your alert preferences.
-- See the same fractional target in Home and the tray. Refreshing the mug keeps your unfinished edit.
-- Use **Help > About PerfectCup** to copy the version without sharing mug details.
+- Smooth, session-bound target temperature adjustments across Windows tray flyout and macOS menu bar with instant Heater Off / preset preemption and zero control flash.
+- Full-parity CLI on both Windows (`perfectcup-windows`) and macOS (`perfectcup`) over the shared Core libraries.
+- Hardened Apple CoreBluetooth lifecycle (session isolation, timeouts, multi-service discovery validation, auto-reconnect, and foreground alert banners).
+- Share-safe redacted diagnostics exports on every platform (DSK/UDSK always redacted; personal identifiers redacted unless `--include-identifiers` is explicitly requested).
 
 [Release notes and issues](https://git.kof22.com/KofTwentyTwo/PerfectCup/issues)
 
-The MSI, portable ZIP, standalone CLI, and Apple downloads are attached to this release. The update package and JSON feed are for automatic Windows updates. Verify SHA-256 hashes against SHA256SUMS and check the installer signature before installing.
+Verify SHA-256 hashes against `SHA256SUMS` (Windows) and `SHA256SUMS-macos` (macOS) before installing.
 "@
 $draftBody = @{ tag_name = $tag; name = "PerfectCup $version"; body = $notes; prerelease = $prerelease; draft = $true } | ConvertTo-Json
 $created = Invoke-RestMethod -Method Post -Headers $headers -ContentType 'application/json' -Body $draftBody "$api/releases"
@@ -459,6 +533,13 @@ foreach($filePath in @($releaseFiles.FullName) + @($sumsPath))
    $leaf = [Uri]::EscapeDataString([IO.Path]::GetFileName($filePath))
    $null = Invoke-RestMethod -Method Post -Headers $headers -Form @{ attachment = Get-Item -LiteralPath $filePath } "$api/releases/$($created.id)/assets?name=$leaf"
 }
+
+if($DraftOnly)
+{
+   Write-Output "Staged signed Windows assets in draft release $tag (id=$($created.id)). Waiting for Apple artifacts before publishing."
+   exit 0
+}
+
 $null = Invoke-RestMethod -Method Patch -Headers $headers -ContentType 'application/json' -Body (@{ draft = $false } | ConvertTo-Json) "$api/releases/$($created.id)"
 Write-Output "Published signed $tag to $($created.html_url)"
 

@@ -619,6 +619,22 @@ public enum MugDashboardState {
       return min(max(rounded, TemperaturePreset.minCelsius), TemperaturePreset.maxCelsius)
    }
 
+   public static func stepTargetCelsius(
+      from currentTargetCelsius: Double?,
+      steps: Int,
+      unit: EmberTemperatureUnit
+   ) -> Double {
+      let baseline = (currentTargetCelsius ?? 0) > 0 ? currentTargetCelsius! : TemperaturePreset.defaultCelsius
+      if steps == 0 {
+         return min(max((baseline * 100.0).rounded() / 100.0, TemperaturePreset.minCelsius), TemperaturePreset.maxCelsius)
+      }
+      let nextCelsius: Double = unit == .fahrenheit
+         ? EmberProtocolCodec.fahrenheitToCelsius(targetToDisplayValue(baseline, unit: unit) + Double(steps))
+         : baseline + (Double(steps) * 0.5)
+      let rounded = (nextCelsius * 100.0).rounded() / 100.0
+      return min(max(rounded, TemperaturePreset.minCelsius), TemperaturePreset.maxCelsius)
+   }
+
    public static func formatLiquidSummary(percent: Int?, state: EmberLiquidState) -> String {
       if state == .empty { return "Empty (0%)" }
       if let percent {

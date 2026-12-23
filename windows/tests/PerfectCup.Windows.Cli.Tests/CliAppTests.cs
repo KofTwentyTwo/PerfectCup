@@ -81,7 +81,7 @@ public class CliAppTests
 
 
 
-   /// <summary>Every mug command succeeds cleanly in --simulated mode.</summary>
+   /// <summary>Core telemetry, temperature, unit, LED, rename, clock, and endurance commands succeed in --simulated mode.</summary>
    [Fact]
    public async Task SimulatedCommands_SucceedEndToEnd()
    {
@@ -96,12 +96,19 @@ public class CliAppTests
       (int jsonCode, string jsonOut, _) = await RunAsync(null, "status", "--json", "--simulated");
       Assert.Equal(CliApp.Success, jsonCode);
       Assert.Contains("[REDACTED]", jsonOut, StringComparison.Ordinal);
+      Assert.DoesNotContain("Desk Mug", jsonOut, StringComparison.Ordinal);
+
+      (int detailedJsonCode, string detailedJsonOut, _) = await RunAsync(null, "status", "--json", "--include-identifiers", "--simulated");
+      Assert.Equal(CliApp.Success, detailedJsonCode);
+      Assert.Contains("Desk Mug", detailedJsonOut, StringComparison.Ordinal);
 
       Assert.Equal(CliApp.Success, (await RunAsync(null, "set-temp", "57.5", "--unit", "c", "--simulated")).Code);
       Assert.Equal(CliApp.Success, (await RunAsync(null, "set-temp", "120", "--unit", "f", "--simulated")).Code);
       Assert.Equal(CliApp.UsageError, (await RunAsync(null, "set-temp", "NaN", "--simulated")).Code);
       Assert.Equal(CliApp.Success, (await RunAsync(null, "set-temp", "135", "--unit", "f", "--simulated")).Code);
+      Assert.Equal(CliApp.Success, (await RunAsync(null, "step-temp", "2", "--simulated")).Code);
       Assert.Equal(CliApp.Success, (await RunAsync(null, "heater-off", "--simulated")).Code);
+      Assert.Equal(CliApp.Success, (await RunAsync(null, "heater-on", "--simulated")).Code);
       Assert.Equal(CliApp.Success, (await RunAsync(null, "set-unit", "c", "--simulated")).Code);
       Assert.Equal(CliApp.Success, (await RunAsync(null, "set-unit", "f", "--simulated")).Code);
       Assert.Equal(CliApp.Success, (await RunAsync(null, "set-led", "#C2410C", "--simulated")).Code);
@@ -127,17 +134,98 @@ public class CliAppTests
 
 
 
+   /// <summary>Extended UI-parity commands (pair, presets, claim-udsk, raw GATT, settings, --device) succeed cleanly.</summary>
+   [Fact]
+   public async Task ExtendedUiParityCommands_SucceedAndEnforceDeviceSelection()
+   {
+      (int pairCode, string pairOut, _) = await RunAsync(null, "pair", "--simulated");
+      Assert.Equal(CliApp.Success, pairCode);
+      Assert.Contains("Paired with", pairOut, StringComparison.Ordinal);
+
+      (int presetsCode, string presetsOut, _) = await RunAsync(null, "presets");
+      Assert.Equal(CliApp.Success, presetsCode);
+      Assert.Contains("Coffee", presetsOut, StringComparison.Ordinal);
+
+      Assert.Equal(CliApp.Success, (await RunAsync(null, "apply-preset", "Tea", "--simulated")).Code);
+      Assert.Equal(CliApp.Failure, (await RunAsync(null, "apply-preset", "NoSuchPreset", "--simulated")).Code);
+
+      Assert.Equal(CliApp.Success, (await RunAsync(null, "claim-udsk", "--simulated")).Code);
+
+      (int rawReadCode, string rawReadOut, _) = await RunAsync(null, "read-raw", "TargetTemperature", "--simulated");
+      Assert.Equal(CliApp.Success, rawReadCode);
+      Assert.Contains("Target Temperature:", rawReadOut, StringComparison.Ordinal);
+
+      (int rawReadShortCode, _, _) = await RunAsync(null, "read-raw", "0x0003", "--simulated");
+      Assert.Equal(CliApp.Success, rawReadShortCode);
+
+      (int rawReadGuidCode, string rawReadDskOut, _) = await RunAsync(null, "read-raw", EmberUuids.Dsk.ToString("D"), "--simulated");
+      Assert.Equal(CliApp.Success, rawReadGuidCode);
+      Assert.Contains("[REDACTED]", rawReadDskOut, StringComparison.Ordinal);
+
+      Assert.Equal(CliApp.Success, (await RunAsync(null, "write-raw", "TargetTemperature", "7C 15", "--simulated")).Code);
+
+      (int settingsCode, string settingsOut, _) = await RunAsync(null, "settings", "--auto-reconnect", "false", "--notifications", "true", "--low-battery", "10");
+      Assert.Equal(CliApp.Success, settingsCode);
+      Assert.Contains("AutoReconnect: False", settingsOut, StringComparison.Ordinal);
+      Assert.Contains("LowBatteryAlertThreshold: 10%", settingsOut, StringComparison.Ordinal);
+
+      // Device selection by name and address works; unknown filter fails; ambiguous multi-mug mutating call fails.
+      Assert.Equal(CliApp.Success, (await RunAsync(null, "status", "--device", "Ceramic", "--simulated")).Code);
+      Assert.Equal(CliApp.Failure, (await RunAsync(null, "status", "--device", "Nonexistent", "--simulated")).Code);
+      (int ambigCode, _, string ambigErr) = await RunAsync(_ => new MultiMugTransport(), "heater-off");
+      Assert.Equal(CliApp.Failure, ambigCode);
+      Assert.Contains("--device", ambigErr, StringComparison.Ordinal);
+      Assert.Equal(CliApp.Success, (await RunAsync(_ => new MultiMugTransport(), "status", "--device", "11:22:33:44:55:66")).Code);
+   }
+
+
+
+   /// <summary>Settings command fails cleanly when the settings file cannot be written.</summary>
+   [Fact]
+   public async Task SettingsCommand_ReturnsFailureWhenSaveFails()
+   {
+      string settingsPath = PerfectCup.Windows.Core.AppIdentity.SettingsStore.Path;
+      string? backup = File.Exists(settingsPath) ? File.ReadAllText(settingsPath) : null;
+      if(backup is not null)
+      {
+         File.Delete(settingsPath);
+      }
+
+      Directory.CreateDirectory(settingsPath);
+      try
+      {
+         (int failSaveCode, _, string failSaveErr) = await RunAsync(null, "settings", "--auto-reconnect", "true");
+         Assert.Equal(CliApp.Failure, failSaveCode);
+         Assert.Contains("Could not save settings", failSaveErr, StringComparison.Ordinal);
+      }
+      finally
+      {
+         Directory.Delete(settingsPath, recursive: true);
+         if(backup is not null)
+         {
+            File.WriteAllText(settingsPath, backup);
+         }
+      }
+   }
+
+
+
    /// <summary>Invalid flags, missing values, and out-of-range inputs return UsageError or Failure.</summary>
    [Fact]
    public async Task InvalidArguments_ReturnUsageOrFailureCodes()
    {
       Assert.Equal(CliApp.UsageError, (await RunAsync(null, "scan", "--bad")).Code);
+      Assert.Equal(CliApp.UsageError, (await RunAsync(null, "pair", "--bad")).Code);
       Assert.Equal(CliApp.UsageError, (await RunAsync(null, "status", "--bad")).Code);
       Assert.Equal(CliApp.UsageError, (await RunAsync(null, "set-temp")).Code);
       Assert.Equal(CliApp.UsageError, (await RunAsync(null, "set-temp", "55", "--unit", "k")).Code);
       Assert.Equal(CliApp.UsageError, (await RunAsync(null, "set-temp", "55", "--bogus")).Code);
       Assert.Equal(CliApp.Failure, (await RunAsync(null, "set-temp", "99", "--simulated")).Code);
+      Assert.Equal(CliApp.UsageError, (await RunAsync(null, "step-temp", "0")).Code);
       Assert.Equal(CliApp.UsageError, (await RunAsync(null, "heater-off", "extra")).Code);
+      Assert.Equal(CliApp.UsageError, (await RunAsync(null, "heater-on", "extra")).Code);
+      Assert.Equal(CliApp.UsageError, (await RunAsync(null, "presets", "extra")).Code);
+      Assert.Equal(CliApp.UsageError, (await RunAsync(null, "apply-preset")).Code);
       Assert.Equal(CliApp.UsageError, (await RunAsync(null, "set-unit")).Code);
       Assert.Equal(CliApp.UsageError, (await RunAsync(null, "set-unit", "k")).Code);
       Assert.Equal(CliApp.UsageError, (await RunAsync(null, "set-led")).Code);
@@ -145,13 +233,17 @@ public class CliAppTests
       Assert.Equal(CliApp.UsageError, (await RunAsync(null, "rename")).Code);
       Assert.Equal(CliApp.Failure, (await RunAsync(null, "rename", "WayTooLongForAnEmberMug")).Code);
       Assert.Equal(CliApp.UsageError, (await RunAsync(null, "sync-clock", "--bad")).Code);
+      Assert.Equal(CliApp.UsageError, (await RunAsync(null, "claim-udsk", "--bad")).Code);
+      Assert.Equal(CliApp.UsageError, (await RunAsync(null, "read-raw", "not-a-char")).Code);
+      Assert.Equal(CliApp.UsageError, (await RunAsync(null, "write-raw", "TargetTemperature")).Code);
       Assert.Equal(CliApp.UsageError, (await RunAsync(null, "battery-history", "--bad")).Code);
       Assert.Equal(CliApp.UsageError, (await RunAsync(null, "battery-test", "--bad")).Code);
+      Assert.Equal(CliApp.UsageError, (await RunAsync(null, "settings", "--bad")).Code);
    }
 
 
 
-   /// <summary>Commands handle empty discovery and connection failures gracefully.</summary>
+   /// <summary>Commands handle empty discovery, failed refreshes, and connection errors gracefully.</summary>
    [Fact]
    public async Task NoDevicesAndFailedConnections_ReportCleanFailures()
    {
@@ -161,19 +253,32 @@ public class CliAppTests
       Assert.Equal(CliApp.Success, scanCode);
       Assert.Contains("No Ember mugs found.", scanOut, StringComparison.Ordinal);
 
+      Assert.Equal(CliApp.Failure, (await RunAsync(emptyFactory, "pair")).Code);
       Assert.Equal(CliApp.Failure, (await RunAsync(emptyFactory, "status")).Code);
       Assert.Equal(CliApp.Failure, (await RunAsync(emptyFactory, "set-temp", "55")).Code);
+      Assert.Equal(CliApp.Failure, (await RunAsync(emptyFactory, "step-temp", "1")).Code);
       Assert.Equal(CliApp.Failure, (await RunAsync(emptyFactory, "heater-off")).Code);
+      Assert.Equal(CliApp.Failure, (await RunAsync(emptyFactory, "heater-on")).Code);
+      Assert.Equal(CliApp.Failure, (await RunAsync(emptyFactory, "apply-preset", "Coffee")).Code);
       Assert.Equal(CliApp.Failure, (await RunAsync(emptyFactory, "set-unit", "c")).Code);
       Assert.Equal(CliApp.Failure, (await RunAsync(emptyFactory, "set-led", "#FFFFFF")).Code);
       Assert.Equal(CliApp.Failure, (await RunAsync(emptyFactory, "rename", "Desk")).Code);
       Assert.Equal(CliApp.Failure, (await RunAsync(emptyFactory, "sync-clock")).Code);
+      Assert.Equal(CliApp.Failure, (await RunAsync(emptyFactory, "claim-udsk")).Code);
+      Assert.Equal(CliApp.Failure, (await RunAsync(emptyFactory, "read-raw", "TargetTemperature")).Code);
+      Assert.Equal(CliApp.Failure, (await RunAsync(emptyFactory, "write-raw", "TargetTemperature", "7C 15")).Code);
       Assert.Equal(CliApp.Failure, (await RunAsync(emptyFactory, "battery-history")).Code);
       Assert.Equal(CliApp.Failure, (await RunAsync(emptyFactory, "battery-test")).Code);
 
       (int writeCode, _, string writeErr) = await RunAsync(_ => new EmptyTransport(true, rejectWrites: true), "heater-off");
       Assert.Equal(CliApp.Failure, writeCode);
       Assert.Contains("Write refused", writeErr, StringComparison.Ordinal);
+
+      (int readFailCode, _, _) = await RunAsync(_ => new EmptyTransport(true, rejectWrites: true), "read-raw", "TargetTemperature");
+      Assert.Equal(CliApp.Failure, readFailCode);
+
+      (int refreshFailCode, _, _) = await RunAsync(_ => new EmptyTransport(true, rejectWrites: true, failRefresh: true), "status");
+      Assert.Equal(CliApp.Failure, refreshFailCode);
 
       Func<bool, IEmberBluetoothTransport> failingConnectFactory = _ => new EmptyTransport(failConnect: true);
       (int failCode, _, string failErr) = await RunAsync(failingConnectFactory, "status");
@@ -210,8 +315,78 @@ public class CliAppTests
 
 
 
-   /// <summary>Minimal test transport covering zero-device scans and connection errors.</summary>
-   private sealed class EmptyTransport(bool failConnect, bool rejectWrites = false, bool failScan = false) : IEmberBluetoothTransport
+   /// <summary>Minimal test transport exposing two paired mugs to verify unambiguous --device selection.</summary>
+   private sealed class MultiMugTransport : IEmberBluetoothTransport
+   {
+      public event EventHandler<DiscoveredMugEventArgs>? DeviceDiscovered
+      {
+         add { }
+         remove { }
+      }
+
+      public event EventHandler<CharacteristicNotificationEventArgs>? CharacteristicNotified
+      {
+         add { }
+         remove { }
+      }
+
+      public event EventHandler<ConnectionLostEventArgs>? ConnectionLost
+      {
+         add { }
+         remove { }
+      }
+
+      public event EventHandler<ScanStoppedEventArgs>? ScanStopped
+      {
+         add { }
+         remove { }
+      }
+
+      public bool IsScanning => false;
+
+      public bool IsConnected { get; private set; }
+
+      public Task<IReadOnlyList<DiscoveredMug>> GetPairedDevicesAsync(CancellationToken cancellationToken = default)
+         => Task.FromResult<IReadOnlyList<DiscoveredMug>>(
+         [
+            new DiscoveredMug(0x112233445566UL, "Mug A", -55, true, EmberModelInfo.Unknown, [], null, "", DateTimeOffset.UtcNow),
+            new DiscoveredMug(0x665544332211UL, "Mug B", -60, true, EmberModelInfo.Unknown, [], null, "", DateTimeOffset.UtcNow),
+         ]);
+
+      public Task StartScanningAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+      public Task StopScanningAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+      public Task<bool> PairAsync(ulong bluetoothAddress, CancellationToken cancellationToken = default) => Task.FromResult(true);
+
+      public Task ConnectAsync(ulong bluetoothAddress, CancellationToken cancellationToken = default)
+      {
+         IsConnected = true;
+         return Task.CompletedTask;
+      }
+
+      public Task DisconnectAsync(CancellationToken cancellationToken = default)
+      {
+         IsConnected = false;
+         return Task.CompletedTask;
+      }
+
+      public Task<IReadOnlyList<GattCharacteristicSnapshot>> ReadAllCharacteristicsAsync(CancellationToken cancellationToken = default)
+         => Task.FromResult<IReadOnlyList<GattCharacteristicSnapshot>>([]);
+
+      public Task<byte[]?> ReadCharacteristicAsync(Guid characteristicUuid, CancellationToken cancellationToken = default)
+         => Task.FromResult<byte[]?>(null);
+
+      public Task WriteCharacteristicAsync(Guid characteristicUuid, byte[] payload, CancellationToken cancellationToken = default)
+         => Task.CompletedTask;
+
+      public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+   }
+
+
+
+   /// <summary>Minimal test transport covering zero-device scans and connection/refresh errors.</summary>
+   private sealed class EmptyTransport(bool failConnect, bool rejectWrites = false, bool failScan = false, bool failRefresh = false) : IEmberBluetoothTransport
    {
       public event EventHandler<DiscoveredMugEventArgs>? DeviceDiscovered;
 
@@ -280,7 +455,7 @@ public class CliAppTests
       public Task DisconnectAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
       public Task<IReadOnlyList<GattCharacteristicSnapshot>> ReadAllCharacteristicsAsync(CancellationToken cancellationToken = default)
-         => Task.FromResult<IReadOnlyList<GattCharacteristicSnapshot>>([]);
+         => failRefresh ? throw new InvalidOperationException("Refresh failed") : Task.FromResult<IReadOnlyList<GattCharacteristicSnapshot>>([]);
 
       public Task<byte[]?> ReadCharacteristicAsync(Guid characteristicUuid, CancellationToken cancellationToken = default)
          => Task.FromResult<byte[]?>(null);

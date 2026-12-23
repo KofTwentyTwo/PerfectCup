@@ -14,7 +14,7 @@ Pair your mug once, leave PerfectCup running in the Windows system tray or macOS
 | --- | --- | --- | --- |
 | [`windows/`](windows/) | Windows 10/11 desktop, tray & CLI | C# / .NET 10, WinUI 3, AppKit, Velopack | Signed `Setup.exe`, per-user `.msi`, Portable ZIP, CLI ZIP, Gitea self-update, Scoop (`bucket/`), Chocolatey |
 | [`apple/`](apple/) | Shared Apple Core & SwiftUI components | Swift 6 (`@Observable`), CoreBluetooth, Swift Charts | Local SwiftPM library consumed by `macos/` and `ios/` |
-| [`macos/`](macos/) | Native macOS menu bar + desktop app | Swift 6, SwiftUI (`macOS 14+`, Apple silicon) | Signed & notarized `.app` / `.dmg` on Gitea Releases, Homebrew Cask (`KofTwentyTwo/homebrew-tap`) |
+| [`macos/`](macos/) | Native macOS menu bar, desktop app & CLI | Swift 6, SwiftUI (`macOS 14+`, Apple silicon) | Signed `.app` / `.dmg` (with bundled `perfectcup` CLI) + standalone CLI `.tar.gz` on Gitea Releases, Homebrew Cask (`KofTwentyTwo/homebrew-tap`) |
 | [`ios/`](ios/) | Universal iPhone & iPad app | Swift 6, SwiftUI (`iOS / iPadOS 17+`), CoreBluetooth | Apple TestFlight & App Store Connect (`com.kof22.perfectcup.mobile`) |
 | [`shared/`](shared/) | Shared protocol vectors & brand assets | Canonical JSON BLE test vectors & SVGs | Verified by both C# (xUnit) and Swift (Swift Testing) |
 
@@ -34,11 +34,26 @@ Pair your mug once, leave PerfectCup running in the Windows system tray or macOS
 
 ### macOS (Apple silicon, macOS 14+)
 
-- Download `PerfectCup-<version>-macos-arm64.dmg` from [Gitea Releases](https://git.kof22.com/KofTwentyTwo/PerfectCup/releases) or install via Homebrew:
+- Download `PerfectCup-<version>-macos-arm64.dmg` (includes the bundled `perfectcup` CLI) or `PerfectCup-<version>-cli-macos-arm64.tar.gz` from [Gitea Releases](https://git.kof22.com/KofTwentyTwo/PerfectCup/releases), or install via Homebrew (links `perfectcup` on `PATH`):
   ```sh
   brew tap KofTwentyTwo/tap https://git.kof22.com/KofTwentyTwo/homebrew-tap.git
   brew install --cask perfectcup
   ```
+
+### Full-Parity CLI (Windows & macOS)
+
+Both `perfectcup-windows` (Windows) and `perfectcup` (macOS) expose the full shared Core control surface without launching the GUI:
+
+```sh
+perfectcup scan --simulated
+perfectcup status --simulated --json
+perfectcup set-temp 58 C --simulated
+perfectcup step-temp +1 --simulated
+perfectcup apply-preset Tea --simulated
+perfectcup heater-off --simulated
+perfectcup heater-on --simulated
+perfectcup settings --auto-reconnect true --low-battery 15
+```
 
 ### iPhone & iPad (iOS / iPadOS 17+)
 

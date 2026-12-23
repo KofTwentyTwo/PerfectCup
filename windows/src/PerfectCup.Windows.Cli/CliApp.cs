@@ -13,9 +13,8 @@ using PerfectCup.Windows.Bluetooth;
 namespace PerfectCup.Windows.Cli;
 
 /// <summary>
-/// Scriptable command-line head for PerfectCup. Takes output streams, clock, and transport factory
-/// as parameters so tests drive every path in-process at 100% coverage (K22-TEST-10).
-/// Exit codes: 0 success, 1 command failed, 2 invalid arguments.
+/// Scriptable command-line head for PerfectCup with full UI feature parity over shared
+/// <c>PerfectCup.Windows.Core</c>. Exit codes: 0 success, 1 command failed, 2 invalid arguments.
 /// </summary>
 internal static class CliApp
 {
@@ -51,15 +50,24 @@ internal static class CliApp
       {
          "--version" or "version" => PrintVersion(output),
          "scan" => await ScanAsync(args[1..], output, error, factory, effectiveTime),
+         "pair" => await PairAsync(args[1..], output, error, factory, effectiveTime),
          "status" => await StatusAsync(args[1..], output, error, factory, effectiveTime),
          "set-temp" => await SetTempAsync(args[1..], output, error, factory, effectiveTime),
+         "step-temp" => await StepTempAsync(args[1..], output, error, factory, effectiveTime),
          "heater-off" => await HeaterOffAsync(args[1..], output, error, factory, effectiveTime),
+         "heater-on" => await HeaterOnAsync(args[1..], output, error, factory, effectiveTime),
+         "presets" => Presets(args[1..], output, error),
+         "apply-preset" => await ApplyPresetAsync(args[1..], output, error, factory, effectiveTime),
          "set-unit" => await SetUnitAsync(args[1..], output, error, factory, effectiveTime),
          "set-led" => await SetLedAsync(args[1..], output, error, factory, effectiveTime),
          "rename" => await RenameAsync(args[1..], output, error, factory, effectiveTime),
          "sync-clock" => await SyncClockAsync(args[1..], output, error, factory, effectiveTime),
+         "claim-udsk" => await ClaimUdskAsync(args[1..], output, error, factory, effectiveTime),
+         "read-raw" => await ReadRawAsync(args[1..], output, error, factory, effectiveTime),
+         "write-raw" => await WriteRawAsync(args[1..], output, error, factory, effectiveTime),
          "battery-history" => await BatteryHistoryAsync(args[1..], output, error, factory, effectiveTime),
          "battery-test" => await BatteryTestAsync(args[1..], output, error, factory, effectiveTime, delay ?? Task.Delay),
+         "settings" => Settings(args[1..], output, error),
          _ => Unknown(args[0], error),
       };
    }
@@ -72,19 +80,27 @@ internal static class CliApp
          {AppIdentity.Info.DisplayName} command line
 
          Usage:
-           perfectcup-windows scan [--simulated]                      Discover paired and nearby Ember mugs
-           perfectcup-windows status [--json] [--simulated]           Show connected mug telemetry (or JSON)
-           perfectcup-windows set-temp <value> [--unit c|f] [--simulated]
-                                                                      Set target temperature (49-63 C / 120-145 F)
-           perfectcup-windows heater-off [--simulated]                Turn the mug heater off
-           perfectcup-windows set-unit <c|f> [--simulated]            Switch mug display unit
-           perfectcup-windows set-led <#RRGGBB> [--simulated]         Set mug LED colour
-           perfectcup-windows rename <name> [--simulated]             Rename the mug (1-16 ASCII chars)
-           perfectcup-windows sync-clock [--simulated]                Sync mug clock and timezone
-           perfectcup-windows battery-history [--json] [--simulated]  Show observed heating endurance history
-           perfectcup-windows battery-test [--reset] [--simulated]    Monitor a guided calibration until complete (or reset history)
-           perfectcup-windows --version                               Print the version and commit
-           perfectcup-windows --help                                  Show this help
+           perfectcup-windows scan [--simulated]
+           perfectcup-windows pair [--device <addr|name>] [--simulated]
+           perfectcup-windows status [--json] [--include-identifiers] [--device <addr|name>] [--simulated]
+           perfectcup-windows set-temp <value> [--unit c|f] [--device <addr|name>] [--simulated]
+           perfectcup-windows step-temp <steps> [--device <addr|name>] [--simulated]
+           perfectcup-windows heater-off [--device <addr|name>] [--simulated]
+           perfectcup-windows heater-on [--device <addr|name>] [--simulated]
+           perfectcup-windows presets
+           perfectcup-windows apply-preset <name> [--device <addr|name>] [--simulated]
+           perfectcup-windows set-unit <c|f> [--device <addr|name>] [--simulated]
+           perfectcup-windows set-led <#RRGGBB> [--device <addr|name>] [--simulated]
+           perfectcup-windows rename <name> [--device <addr|name>] [--simulated]
+           perfectcup-windows sync-clock [--device <addr|name>] [--simulated]
+           perfectcup-windows claim-udsk [--device <addr|name>] [--simulated]
+           perfectcup-windows read-raw <uuid|name> [--device <addr|name>] [--simulated]
+           perfectcup-windows write-raw <uuid|name> <hex> [--device <addr|name>] [--simulated]
+           perfectcup-windows battery-history [--json] [--include-identifiers] [--device <addr|name>] [--simulated]
+           perfectcup-windows battery-test [--reset] [--device <addr|name>] [--simulated]
+           perfectcup-windows settings [--auto-reconnect true|false] [--notifications true|false] [--low-battery <0|5|10|15|20>]
+           perfectcup-windows --version
+           perfectcup-windows --help
          """;
 
 
@@ -112,13 +128,13 @@ internal static class CliApp
       Func<bool, IEmberBluetoothTransport> factory,
       TimeProvider time)
    {
-      if(!TryExtractSimulatedFlag(args, out bool simulated, out List<string> remaining) || remaining.Count > 0)
+      if(!TryParseCommonArgs(args, allowDevice: false, allowJson: false, out CommonOptions opts, out List<string> remaining) || remaining.Count > 0)
       {
          error.WriteLine("Usage: perfectcup-windows scan [--simulated]");
          return UsageError;
       }
 
-      await using EmberMugController controller = CreateController(factory(simulated), time);
+      await using EmberMugController controller = CreateController(factory(opts.Simulated), time);
       if(!await ScanForMugsAsync(controller, error))
       {
          return Failure;
@@ -140,7 +156,35 @@ internal static class CliApp
 
 
 
-   /// <summary>Connects to the first available Ember mug and prints status or redacted debug JSON.</summary>
+   /// <summary>Attempts OS-level Bluetooth pairing with the selected Ember mug.</summary>
+   private static async Task<int> PairAsync(
+      string[] args,
+      TextWriter output,
+      TextWriter error,
+      Func<bool, IEmberBluetoothTransport> factory,
+      TimeProvider time)
+   {
+      if(!TryParseCommonArgs(args, allowDevice: true, allowJson: false, out CommonOptions opts, out List<string> remaining) || remaining.Count > 0)
+      {
+         error.WriteLine("Usage: perfectcup-windows pair [--device <addr|name>] [--simulated]");
+         return UsageError;
+      }
+
+      await using EmberMugController controller = CreateController(factory(opts.Simulated), time);
+      DiscoveredMug? mug = await ResolveTargetMugAsync(controller, opts.Device, requireUnambiguous: true, error);
+      if(mug is null)
+      {
+         return Failure;
+      }
+
+      bool paired = await controller.PairAsync(mug.BluetoothAddress);
+      (paired ? output : error).WriteLine(controller.StatusMessage);
+      return paired ? Success : Failure;
+   }
+
+
+
+   /// <summary>Connects to the selected Ember mug and prints status or share-safe debug JSON.</summary>
    private static async Task<int> StatusAsync(
       string[] args,
       TextWriter output,
@@ -148,34 +192,28 @@ internal static class CliApp
       Func<bool, IEmberBluetoothTransport> factory,
       TimeProvider time)
    {
-      bool asJson = false;
-      bool simulated = false;
-      foreach(string arg in args)
+      if(!TryParseCommonArgs(args, allowDevice: true, allowJson: true, out CommonOptions opts, out List<string> remaining) || remaining.Count > 0)
       {
-         if(string.Equals(arg, "--json", StringComparison.Ordinal))
-         {
-            asJson = true;
-         }
-         else if(string.Equals(arg, "--simulated", StringComparison.Ordinal))
-         {
-            simulated = true;
-         }
-         else
-         {
-            error.WriteLine($"Unexpected argument '{arg}'. Usage: perfectcup-windows status [--json] [--simulated]");
-            return UsageError;
-         }
+         error.WriteLine("Usage: perfectcup-windows status [--json] [--include-identifiers] [--device <addr|name>] [--simulated]");
+         return UsageError;
       }
 
-      await using EmberMugController controller = CreateController(factory(simulated), time);
-      if(!await ConnectFirstAvailableAsync(controller, error))
+      await using EmberMugController controller = CreateController(factory(opts.Simulated), time);
+      if(!await ConnectSelectedAsync(controller, opts.Device, requireUnambiguous: false, error))
       {
          return Failure;
       }
 
-      if(asJson)
+      if(!controller.LastRefreshSucceeded)
       {
-         output.WriteLine(controller.BuildDebugJson());
+         error.WriteLine(controller.StatusMessage);
+         await controller.DisconnectAsync();
+         return Failure;
+      }
+
+      if(opts.AsJson)
+      {
+         output.WriteLine(controller.BuildDebugJson(includeIdentifiers: opts.IncludeIdentifiers));
       }
       else
       {
@@ -199,7 +237,7 @@ internal static class CliApp
       Func<bool, IEmberBluetoothTransport> factory,
       TimeProvider time)
    {
-      if(!TryParseSetTempArgs(args, out double celsius, out bool simulated, out string? parseError))
+      if(!TryParseSetTempArgs(args, out double celsius, out CommonOptions opts, out string? parseError))
       {
          error.WriteLine(parseError);
          return UsageError;
@@ -211,14 +249,44 @@ internal static class CliApp
          return Failure;
       }
 
-      await using EmberMugController controller = CreateController(factory(simulated), time);
-      if(!await ConnectFirstAvailableAsync(controller, error))
+      await using EmberMugController controller = CreateController(factory(opts.Simulated), time);
+      if(!await ConnectSelectedAsync(controller, opts.Device, requireUnambiguous: true, error))
       {
          return Failure;
       }
 
-      await controller.SetTargetTemperatureCelsiusAsync(celsius);
-      return await FinishWriteAsync(controller, output, error);
+      MugCommandResult result = await controller.SetTargetTemperatureWithResultAsync(celsius);
+      return await FinishWriteAsync(controller, result.Succeeded, output, error);
+   }
+
+
+
+   /// <summary>Steps the target temperature up or down in the mug's active unit.</summary>
+   private static async Task<int> StepTempAsync(
+      string[] args,
+      TextWriter output,
+      TextWriter error,
+      Func<bool, IEmberBluetoothTransport> factory,
+      TimeProvider time)
+   {
+      if(!TryParseCommonArgs(args, allowDevice: true, allowJson: false, out CommonOptions opts, out List<string> remaining)
+         || remaining.Count != 1
+         || !int.TryParse(remaining[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int steps)
+         || steps == 0)
+      {
+         error.WriteLine("Usage: perfectcup-windows step-temp <non-zero-steps> [--device <addr|name>] [--simulated]");
+         return UsageError;
+      }
+
+      await using EmberMugController controller = CreateController(factory(opts.Simulated), time);
+      if(!await ConnectSelectedAsync(controller, opts.Device, requireUnambiguous: true, error))
+      {
+         return Failure;
+      }
+
+      double nextCelsius = MugDashboardState.StepTargetCelsius(controller.TargetTempCelsius, steps, controller.TemperatureUnit);
+      MugCommandResult result = await controller.SetTargetTemperatureWithResultAsync(nextCelsius);
+      return await FinishWriteAsync(controller, result.Succeeded, output, error);
    }
 
 
@@ -231,20 +299,102 @@ internal static class CliApp
       Func<bool, IEmberBluetoothTransport> factory,
       TimeProvider time)
    {
-      if(!TryExtractSimulatedFlag(args, out bool simulated, out List<string> remaining) || remaining.Count > 0)
+      if(!TryParseCommonArgs(args, allowDevice: true, allowJson: false, out CommonOptions opts, out List<string> remaining) || remaining.Count > 0)
       {
-         error.WriteLine("Usage: perfectcup-windows heater-off [--simulated]");
+         error.WriteLine("Usage: perfectcup-windows heater-off [--device <addr|name>] [--simulated]");
          return UsageError;
       }
 
-      await using EmberMugController controller = CreateController(factory(simulated), time);
-      if(!await ConnectFirstAvailableAsync(controller, error))
+      await using EmberMugController controller = CreateController(factory(opts.Simulated), time);
+      if(!await ConnectSelectedAsync(controller, opts.Device, requireUnambiguous: true, error))
       {
          return Failure;
       }
 
-      await controller.SetTargetTemperatureCelsiusAsync(0);
-      return await FinishWriteAsync(controller, output, error);
+      MugCommandResult result = await controller.SetTargetTemperatureWithResultAsync(0);
+      return await FinishWriteAsync(controller, result.Succeeded, output, error);
+   }
+
+
+
+   /// <summary>Resumes heating at the mug's last active target temperature.</summary>
+   private static async Task<int> HeaterOnAsync(
+      string[] args,
+      TextWriter output,
+      TextWriter error,
+      Func<bool, IEmberBluetoothTransport> factory,
+      TimeProvider time)
+   {
+      if(!TryParseCommonArgs(args, allowDevice: true, allowJson: false, out CommonOptions opts, out List<string> remaining) || remaining.Count > 0)
+      {
+         error.WriteLine("Usage: perfectcup-windows heater-on [--device <addr|name>] [--simulated]");
+         return UsageError;
+      }
+
+      await using EmberMugController controller = CreateController(factory(opts.Simulated), time);
+      if(!await ConnectSelectedAsync(controller, opts.Device, requireUnambiguous: true, error))
+      {
+         return Failure;
+      }
+
+      MugCommandResult result = await controller.SetTargetTemperatureWithResultAsync(controller.LastActiveTargetCelsius);
+      return await FinishWriteAsync(controller, result.Succeeded, output, error);
+   }
+
+
+
+   /// <summary>Lists saved drink temperature presets.</summary>
+   private static int Presets(string[] args, TextWriter output, TextWriter error)
+   {
+      if(args.Length > 0)
+      {
+         error.WriteLine("Usage: perfectcup-windows presets");
+         return UsageError;
+      }
+
+      AppSettings settings = AppIdentity.SettingsStore.Load();
+      foreach(TemperaturePreset preset in settings.Presets)
+      {
+         output.WriteLine(string.Create(
+            CultureInfo.InvariantCulture,
+            $"{preset.Name} | {EmberProtocolCodec.FormatTemperature(preset.TemperatureCelsius, EmberTemperatureUnit.Fahrenheit)} / {EmberProtocolCodec.FormatTemperature(preset.TemperatureCelsius, EmberTemperatureUnit.Celsius)}"));
+      }
+
+      return Success;
+   }
+
+
+
+   /// <summary>Applies a named drink preset to the connected mug.</summary>
+   private static async Task<int> ApplyPresetAsync(
+      string[] args,
+      TextWriter output,
+      TextWriter error,
+      Func<bool, IEmberBluetoothTransport> factory,
+      TimeProvider time)
+   {
+      if(!TryParseCommonArgs(args, allowDevice: true, allowJson: false, out CommonOptions opts, out List<string> remaining) || remaining.Count != 1)
+      {
+         error.WriteLine("Usage: perfectcup-windows apply-preset <name> [--device <addr|name>] [--simulated]");
+         return UsageError;
+      }
+
+      AppSettings settings = AppIdentity.SettingsStore.Load();
+      TemperaturePreset? preset = settings.Presets.FirstOrDefault(item => string.Equals(item.Name, remaining[0], StringComparison.OrdinalIgnoreCase));
+      if(preset is null)
+      {
+         error.WriteLine($"Preset '{remaining[0]}' not found. Run 'perfectcup-windows presets' to list available presets.");
+         return Failure;
+      }
+
+      await using EmberMugController controller = CreateController(factory(opts.Simulated), time);
+      if(!await ConnectSelectedAsync(controller, opts.Device, requireUnambiguous: true, error))
+      {
+         return Failure;
+      }
+
+      MugCommandResult result = await controller.SetTargetTemperatureWithResultAsync(preset.TemperatureCelsius);
+      return await FinishWriteAsync(controller, result.Succeeded, output, error);
    }
 
 
@@ -257,9 +407,9 @@ internal static class CliApp
       Func<bool, IEmberBluetoothTransport> factory,
       TimeProvider time)
    {
-      if(!TryExtractSimulatedFlag(args, out bool simulated, out List<string> remaining) || remaining.Count != 1)
+      if(!TryParseCommonArgs(args, allowDevice: true, allowJson: false, out CommonOptions opts, out List<string> remaining) || remaining.Count != 1)
       {
-         error.WriteLine("Usage: perfectcup-windows set-unit <c|f> [--simulated]");
+         error.WriteLine("Usage: perfectcup-windows set-unit <c|f> [--device <addr|name>] [--simulated]");
          return UsageError;
       }
 
@@ -275,14 +425,14 @@ internal static class CliApp
          return UsageError;
       }
 
-      await using EmberMugController controller = CreateController(factory(simulated), time);
-      if(!await ConnectFirstAvailableAsync(controller, error))
+      await using EmberMugController controller = CreateController(factory(opts.Simulated), time);
+      if(!await ConnectSelectedAsync(controller, opts.Device, requireUnambiguous: true, error))
       {
          return Failure;
       }
 
-      await controller.SetTemperatureUnitAsync(unit.Value);
-      return await FinishWriteAsync(controller, output, error);
+      MugCommandResult result = await controller.SetTemperatureUnitWithResultAsync(unit.Value);
+      return await FinishWriteAsync(controller, result.Succeeded, output, error);
    }
 
 
@@ -295,9 +445,9 @@ internal static class CliApp
       Func<bool, IEmberBluetoothTransport> factory,
       TimeProvider time)
    {
-      if(!TryExtractSimulatedFlag(args, out bool simulated, out List<string> remaining) || remaining.Count != 1)
+      if(!TryParseCommonArgs(args, allowDevice: true, allowJson: false, out CommonOptions opts, out List<string> remaining) || remaining.Count != 1)
       {
-         error.WriteLine("Usage: perfectcup-windows set-led <#RRGGBB> [--simulated]");
+         error.WriteLine("Usage: perfectcup-windows set-led <#RRGGBB> [--device <addr|name>] [--simulated]");
          return UsageError;
       }
 
@@ -307,14 +457,14 @@ internal static class CliApp
          return UsageError;
       }
 
-      await using EmberMugController controller = CreateController(factory(simulated), time);
-      if(!await ConnectFirstAvailableAsync(controller, error))
+      await using EmberMugController controller = CreateController(factory(opts.Simulated), time);
+      if(!await ConnectSelectedAsync(controller, opts.Device, requireUnambiguous: true, error))
       {
          return Failure;
       }
 
-      await controller.SetLedColorAsync(color);
-      return await FinishWriteAsync(controller, output, error);
+      MugCommandResult result = await controller.SetLedColorWithResultAsync(color);
+      return await FinishWriteAsync(controller, result.Succeeded, output, error);
    }
 
 
@@ -327,9 +477,9 @@ internal static class CliApp
       Func<bool, IEmberBluetoothTransport> factory,
       TimeProvider time)
    {
-      if(!TryExtractSimulatedFlag(args, out bool simulated, out List<string> remaining) || remaining.Count != 1)
+      if(!TryParseCommonArgs(args, allowDevice: true, allowJson: false, out CommonOptions opts, out List<string> remaining) || remaining.Count != 1)
       {
-         error.WriteLine("Usage: perfectcup-windows rename <name> [--simulated]");
+         error.WriteLine("Usage: perfectcup-windows rename <name> [--device <addr|name>] [--simulated]");
          return UsageError;
       }
 
@@ -339,14 +489,14 @@ internal static class CliApp
          return Failure;
       }
 
-      await using EmberMugController controller = CreateController(factory(simulated), time);
-      if(!await ConnectFirstAvailableAsync(controller, error))
+      await using EmberMugController controller = CreateController(factory(opts.Simulated), time);
+      if(!await ConnectSelectedAsync(controller, opts.Device, requireUnambiguous: true, error))
       {
          return Failure;
       }
 
       await controller.SetMugNameAsync(remaining[0]);
-      return await FinishWriteAsync(controller, output, error);
+      return await FinishWriteAsync(controller, controller.LastWriteSucceeded, output, error);
    }
 
 
@@ -359,20 +509,112 @@ internal static class CliApp
       Func<bool, IEmberBluetoothTransport> factory,
       TimeProvider time)
    {
-      if(!TryExtractSimulatedFlag(args, out bool simulated, out List<string> remaining) || remaining.Count > 0)
+      if(!TryParseCommonArgs(args, allowDevice: true, allowJson: false, out CommonOptions opts, out List<string> remaining) || remaining.Count > 0)
       {
-         error.WriteLine("Usage: perfectcup-windows sync-clock [--simulated]");
+         error.WriteLine("Usage: perfectcup-windows sync-clock [--device <addr|name>] [--simulated]");
          return UsageError;
       }
 
-      await using EmberMugController controller = CreateController(factory(simulated), time);
-      if(!await ConnectFirstAvailableAsync(controller, error))
+      await using EmberMugController controller = CreateController(factory(opts.Simulated), time);
+      if(!await ConnectSelectedAsync(controller, opts.Device, requireUnambiguous: true, error))
       {
          return Failure;
       }
 
       await controller.SyncDateTimeAsync();
-      return await FinishWriteAsync(controller, output, error);
+      return await FinishWriteAsync(controller, controller.LastWriteSucceeded, output, error);
+   }
+
+
+
+   /// <summary>Writes a fresh random UDSK to authorize write operations on an unclaimed mug.</summary>
+   private static async Task<int> ClaimUdskAsync(
+      string[] args,
+      TextWriter output,
+      TextWriter error,
+      Func<bool, IEmberBluetoothTransport> factory,
+      TimeProvider time)
+   {
+      if(!TryParseCommonArgs(args, allowDevice: true, allowJson: false, out CommonOptions opts, out List<string> remaining) || remaining.Count > 0)
+      {
+         error.WriteLine("Usage: perfectcup-windows claim-udsk [--device <addr|name>] [--simulated]");
+         return UsageError;
+      }
+
+      await using EmberMugController controller = CreateController(factory(opts.Simulated), time);
+      if(!await ConnectSelectedAsync(controller, opts.Device, requireUnambiguous: true, error))
+      {
+         return Failure;
+      }
+
+      await controller.ClaimMugUdskAsync();
+      bool succeeded = controller.StatusMessage.StartsWith("Wrote new UDSK", StringComparison.Ordinal);
+      return await FinishWriteAsync(controller, succeeded, output, error);
+   }
+
+
+
+   /// <summary>Reads a single raw GATT characteristic (redacting DSK and UDSK).</summary>
+   private static async Task<int> ReadRawAsync(
+      string[] args,
+      TextWriter output,
+      TextWriter error,
+      Func<bool, IEmberBluetoothTransport> factory,
+      TimeProvider time)
+   {
+      if(!TryParseCommonArgs(args, allowDevice: true, allowJson: false, out CommonOptions opts, out List<string> remaining)
+         || remaining.Count != 1
+         || !TryResolveCharacteristic(remaining[0], out Guid uuid))
+      {
+         error.WriteLine("Usage: perfectcup-windows read-raw <uuid|name> [--device <addr|name>] [--simulated]");
+         return UsageError;
+      }
+
+      await using EmberMugController controller = CreateController(factory(opts.Simulated), time);
+      if(!await ConnectSelectedAsync(controller, opts.Device, requireUnambiguous: false, error))
+      {
+         return Failure;
+      }
+
+      string? hex = await controller.ReadRawCharacteristicAsync(uuid);
+      await controller.DisconnectAsync();
+      if(hex is null)
+      {
+         error.WriteLine(controller.StatusMessage);
+         return Failure;
+      }
+
+      bool isSecret = uuid == EmberUuids.Dsk || uuid == EmberUuids.Udsk;
+      output.WriteLine($"{EmberUuids.GetCharacteristicName(uuid)}: {(isSecret ? "[REDACTED]" : hex)}");
+      return Success;
+   }
+
+
+
+   /// <summary>Writes validated hex bytes to a raw GATT characteristic.</summary>
+   private static async Task<int> WriteRawAsync(
+      string[] args,
+      TextWriter output,
+      TextWriter error,
+      Func<bool, IEmberBluetoothTransport> factory,
+      TimeProvider time)
+   {
+      if(!TryParseCommonArgs(args, allowDevice: true, allowJson: false, out CommonOptions opts, out List<string> remaining)
+         || remaining.Count != 2
+         || !TryResolveCharacteristic(remaining[0], out Guid uuid))
+      {
+         error.WriteLine("Usage: perfectcup-windows write-raw <uuid|name> <hex> [--device <addr|name>] [--simulated]");
+         return UsageError;
+      }
+
+      await using EmberMugController controller = CreateController(factory(opts.Simulated), time);
+      if(!await ConnectSelectedAsync(controller, opts.Device, requireUnambiguous: true, error))
+      {
+         return Failure;
+      }
+
+      bool ok = await controller.WriteRawCharacteristicHexAsync(uuid, remaining[1]);
+      return await FinishWriteAsync(controller, ok, output, error);
    }
 
 
@@ -385,34 +627,21 @@ internal static class CliApp
       Func<bool, IEmberBluetoothTransport> factory,
       TimeProvider time)
    {
-      bool asJson = false;
-      bool simulated = false;
-      foreach(string arg in args)
+      if(!TryParseCommonArgs(args, allowDevice: true, allowJson: true, out CommonOptions opts, out List<string> remaining) || remaining.Count > 0)
       {
-         if(string.Equals(arg, "--json", StringComparison.Ordinal))
-         {
-            asJson = true;
-         }
-         else if(string.Equals(arg, "--simulated", StringComparison.Ordinal))
-         {
-            simulated = true;
-         }
-         else
-         {
-            error.WriteLine($"Unexpected argument '{arg}'. Usage: perfectcup-windows battery-history [--json] [--simulated]");
-            return UsageError;
-         }
+         error.WriteLine("Usage: perfectcup-windows battery-history [--json] [--include-identifiers] [--device <addr|name>] [--simulated]");
+         return UsageError;
       }
 
-      await using EmberMugController controller = CreateController(factory(simulated), time);
-      if(!await ConnectFirstAvailableAsync(controller, error))
+      await using EmberMugController controller = CreateController(factory(opts.Simulated), time);
+      if(!await ConnectSelectedAsync(controller, opts.Device, requireUnambiguous: false, error))
       {
          return Failure;
       }
 
-      if(asJson)
+      if(opts.AsJson)
       {
-         output.WriteLine(controller.BuildDebugJson());
+         output.WriteLine(controller.BuildDebugJson(includeIdentifiers: opts.IncludeIdentifiers));
       }
       else
       {
@@ -440,26 +669,27 @@ internal static class CliApp
       Func<TimeSpan, Task> delay)
    {
       bool reset = false;
-      bool simulated = false;
+      var filtered = new List<string>();
       foreach(string arg in args)
       {
          if(string.Equals(arg, "--reset", StringComparison.Ordinal))
          {
             reset = true;
          }
-         else if(string.Equals(arg, "--simulated", StringComparison.Ordinal))
-         {
-            simulated = true;
-         }
          else
          {
-            error.WriteLine($"Unexpected argument '{arg}'. Usage: perfectcup-windows battery-test [--reset] [--simulated]");
-            return UsageError;
+            filtered.Add(arg);
          }
       }
 
-      await using EmberMugController controller = CreateController(factory(simulated), time);
-      if(!await ConnectFirstAvailableAsync(controller, error))
+      if(!TryParseCommonArgs([.. filtered], allowDevice: true, allowJson: false, out CommonOptions opts, out List<string> remaining) || remaining.Count > 0)
+      {
+         error.WriteLine("Usage: perfectcup-windows battery-test [--reset] [--device <addr|name>] [--simulated]");
+         return UsageError;
+      }
+
+      await using EmberMugController controller = CreateController(factory(opts.Simulated), time);
+      if(!await ConnectSelectedAsync(controller, opts.Device, requireUnambiguous: true, error))
       {
          return Failure;
       }
@@ -478,7 +708,7 @@ internal static class CliApp
       }
 
       output.WriteLine(controller.GuidedCalibrationMessage);
-      if(simulated)
+      if(opts.Simulated)
       {
          return Success;
       }
@@ -501,13 +731,58 @@ internal static class CliApp
 
 
 
-   /// <summary>Propagates the write outcome before disconnect clears the status.</summary>
-   private static async Task<int> FinishWriteAsync(EmberMugController controller, TextWriter output, TextWriter error)
+   /// <summary>Displays or updates persisted PerfectCup preferences.</summary>
+   private static int Settings(string[] args, TextWriter output, TextWriter error)
    {
-      bool success = controller.LastWriteSucceeded;
-      (success ? output : error).WriteLine(controller.StatusMessage);
+      AppSettings settings = AppIdentity.SettingsStore.Load();
+      bool changed = false;
+
+      for(int index = 0; index < args.Length; index++)
+      {
+         if(string.Equals(args[index], "--auto-reconnect", StringComparison.Ordinal) && index + 1 < args.Length && bool.TryParse(args[++index], out bool reconnect))
+         {
+            settings.AutoReconnect = reconnect;
+            changed = true;
+         }
+         else if(string.Equals(args[index], "--notifications", StringComparison.Ordinal) && index + 1 < args.Length && bool.TryParse(args[++index], out bool notifications))
+         {
+            settings.NotificationsEnabled = notifications;
+            changed = true;
+         }
+         else if(string.Equals(args[index], "--low-battery", StringComparison.Ordinal) && index + 1 < args.Length
+            && int.TryParse(args[++index], NumberStyles.Integer, CultureInfo.InvariantCulture, out int threshold)
+            && threshold is 0 or 5 or 10 or 15 or 20)
+         {
+            settings.LowBatteryAlertThreshold = threshold;
+            changed = true;
+         }
+         else
+         {
+            error.WriteLine("Usage: perfectcup-windows settings [--auto-reconnect true|false] [--notifications true|false] [--low-battery <0|5|10|15|20>]");
+            return UsageError;
+         }
+      }
+
+      if(changed && !AppIdentity.SettingsStore.Save(settings))
+      {
+         error.WriteLine("Could not save settings.");
+         return Failure;
+      }
+
+      output.WriteLine($"AutoReconnect: {settings.AutoReconnect}");
+      output.WriteLine($"NotificationsEnabled: {settings.NotificationsEnabled}");
+      output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"LowBatteryAlertThreshold: {settings.LowBatteryAlertThreshold}%"));
+      return Success;
+   }
+
+
+
+   /// <summary>Propagates the write outcome before disconnect clears the status.</summary>
+   private static async Task<int> FinishWriteAsync(EmberMugController controller, bool succeeded, TextWriter output, TextWriter error)
+   {
+      (succeeded ? output : error).WriteLine(controller.StatusMessage);
       await controller.DisconnectAsync();
-      return success ? Success : Failure;
+      return succeeded ? Success : Failure;
    }
 
 
@@ -528,22 +803,18 @@ internal static class CliApp
 
 
 
-   /// <summary>Parses set-temp positional value and optional --unit and --simulated flags.</summary>
-   private static bool TryParseSetTempArgs(string[] args, out double celsius, out bool simulated, out string? error)
+   /// <summary>Parses set-temp positional value and optional --unit, --device, and --simulated flags.</summary>
+   private static bool TryParseSetTempArgs(string[] args, out double celsius, out CommonOptions opts, out string? error)
    {
       celsius = 0;
-      simulated = false;
+      opts = default;
       error = null;
-      string? valueArg = null;
       bool fahrenheit = false;
+      var filtered = new List<string>();
 
       for(int index = 0; index < args.Length; index++)
       {
-         if(string.Equals(args[index], "--simulated", StringComparison.Ordinal))
-         {
-            simulated = true;
-         }
-         else if(string.Equals(args[index], "--unit", StringComparison.Ordinal) && index + 1 < args.Length)
+         if(string.Equals(args[index], "--unit", StringComparison.Ordinal) && index + 1 < args.Length)
          {
             string unitArg = args[++index];
             if(string.Equals(unitArg, "f", StringComparison.OrdinalIgnoreCase))
@@ -556,20 +827,18 @@ internal static class CliApp
                return false;
             }
          }
-         else if(valueArg is null && !args[index].StartsWith("--", StringComparison.Ordinal))
-         {
-            valueArg = args[index];
-         }
          else
          {
-            error = $"Unexpected argument '{args[index]}'. Usage: perfectcup-windows set-temp <value> [--unit c|f] [--simulated]";
-            return false;
+            filtered.Add(args[index]);
          }
       }
 
-      if(valueArg is null || !double.TryParse(valueArg, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed) || !double.IsFinite(parsed))
+      if(!TryParseCommonArgs([.. filtered], allowDevice: true, allowJson: false, out opts, out List<string> remaining)
+         || remaining.Count != 1
+         || !double.TryParse(remaining[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed)
+         || !double.IsFinite(parsed))
       {
-         error = "Usage: perfectcup-windows set-temp <value> [--unit c|f] [--simulated]";
+         error = "Usage: perfectcup-windows set-temp <value> [--unit c|f] [--device <addr|name>] [--simulated]";
          return false;
       }
 
@@ -581,16 +850,39 @@ internal static class CliApp
 
 
 
-   /// <summary>Separates the optional --simulated switch from positional arguments.</summary>
-   private static bool TryExtractSimulatedFlag(string[] args, out bool simulated, out List<string> remaining)
+   /// <summary>Parses common CLI flags (--simulated, --device, --json, --include-identifiers) alongside positional arguments.</summary>
+   private static bool TryParseCommonArgs(
+      string[] args,
+      bool allowDevice,
+      bool allowJson,
+      out CommonOptions options,
+      out List<string> remaining)
    {
-      simulated = false;
+      bool simulated = false;
+      bool asJson = false;
+      bool includeIdentifiers = false;
+      string? device = null;
       remaining = [];
-      foreach(string arg in args)
+      options = default;
+
+      for(int index = 0; index < args.Length; index++)
       {
+         string arg = args[index];
          if(string.Equals(arg, "--simulated", StringComparison.Ordinal))
          {
             simulated = true;
+         }
+         else if(allowDevice && string.Equals(arg, "--device", StringComparison.Ordinal) && index + 1 < args.Length)
+         {
+            device = args[++index];
+         }
+         else if(allowJson && string.Equals(arg, "--json", StringComparison.Ordinal))
+         {
+            asJson = true;
+         }
+         else if(allowJson && string.Equals(arg, "--include-identifiers", StringComparison.Ordinal))
+         {
+            includeIdentifiers = true;
          }
          else if(arg.StartsWith("--", StringComparison.Ordinal))
          {
@@ -602,36 +894,104 @@ internal static class CliApp
          }
       }
 
+      options = new CommonOptions(simulated, asJson, includeIdentifiers, device);
       return true;
    }
 
 
 
-   /// <summary>Creates a headless <see cref="EmberMugController"/> using a quiet null log.</summary>
+   /// <summary>Resolves a characteristic by full GUID, short 4-hex ID, or friendly enum name.</summary>
+   private static bool TryResolveCharacteristic(string token, out Guid uuid)
+   {
+      if(Guid.TryParse(token, out uuid))
+      {
+         return true;
+      }
+
+      if(Enum.TryParse(token, ignoreCase: true, out EmberCharacteristicKind kind) && Enum.IsDefined(kind))
+      {
+         uuid = EmberUuids.ForCharacteristic(kind);
+         return true;
+      }
+
+      string trimmed = token.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? token[2..] : token;
+      if(ushort.TryParse(trimmed, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ushort shortId)
+         && Enum.IsDefined((EmberCharacteristicKind)shortId))
+      {
+         uuid = EmberUuids.ForCharacteristic((EmberCharacteristicKind)shortId);
+         return true;
+      }
+
+      uuid = Guid.Empty;
+      return false;
+   }
+
+
+
+   /// <summary>Creates a headless <see cref="EmberMugController"/> isolated from desktop alert suppression state.</summary>
    private static EmberMugController CreateController(IEmberBluetoothTransport transport, TimeProvider time)
-      => new(transport, AppIdentity.SettingsStore.Load(), AppIdentity.SettingsStore, new NullActivityLog(), time);
+      => new(transport, AppIdentity.SettingsStore.Load(), AppIdentity.SettingsStore, new NullActivityLog(), time, persistAlertState: false);
 
 
 
-   /// <summary>Discovers paired/nearby mugs and connects to the first available mug.</summary>
-   private static async Task<bool> ConnectFirstAvailableAsync(EmberMugController controller, TextWriter error)
+   /// <summary>Discovers paired/nearby mugs and resolves an unambiguous target mug.</summary>
+   private static async Task<DiscoveredMug?> ResolveTargetMugAsync(
+      EmberMugController controller,
+      string? deviceFilter,
+      bool requireUnambiguous,
+      TextWriter error)
    {
       await controller.LoadPairedDevicesAsync();
-      if(controller.DiscoveredMugs.Count == 0)
+      if(controller.DiscoveredMugs.Count == 0 && !await ScanForMugsAsync(controller, error))
       {
-         if(!await ScanForMugsAsync(controller, error))
-         {
-            return false;
-         }
+         return null;
       }
 
       if(controller.DiscoveredMugs.Count == 0)
       {
          error.WriteLine("No Ember mug found. Ensure your mug is powered on and paired, or pass --simulated.");
+         return null;
+      }
+
+      if(!string.IsNullOrWhiteSpace(deviceFilter))
+      {
+         string normalized = deviceFilter.Replace(":", "", StringComparison.Ordinal).Replace("-", "", StringComparison.Ordinal);
+         DiscoveredMug? match = controller.DiscoveredMugs.FirstOrDefault(mug =>
+            string.Equals(mug.AddressText.Replace(":", "", StringComparison.Ordinal), normalized, StringComparison.OrdinalIgnoreCase)
+            || mug.LocalName.Contains(deviceFilter, StringComparison.OrdinalIgnoreCase));
+         if(match is null)
+         {
+            error.WriteLine($"No Ember mug matching '{deviceFilter}' was found.");
+         }
+
+         return match;
+      }
+
+      if(requireUnambiguous && controller.DiscoveredMugs.Count > 1)
+      {
+         error.WriteLine("Multiple Ember mugs found. Specify --device <address-or-name> to choose which mug to modify.");
+         return null;
+      }
+
+      return controller.DiscoveredMugs[0];
+   }
+
+
+
+   /// <summary>Resolves the requested mug and connects directly without silently falling back to another device.</summary>
+   private static async Task<bool> ConnectSelectedAsync(
+      EmberMugController controller,
+      string? deviceFilter,
+      bool requireUnambiguous,
+      TextWriter error)
+   {
+      DiscoveredMug? target = await ResolveTargetMugAsync(controller, deviceFilter, requireUnambiguous, error);
+      if(target is null)
+      {
          return false;
       }
 
-      await controller.ConnectFirstAvailableAsync(controller.DiscoveredMugs);
+      await controller.ConnectAsync(target.BluetoothAddress);
       if(!controller.IsConnected)
       {
          error.WriteLine(controller.StatusMessage);
@@ -649,6 +1009,10 @@ internal static class CliApp
       error.WriteLine($"Unknown command '{command}'. Run 'perfectcup-windows --help'.");
       return UsageError;
    }
+
+
+
+   private readonly record struct CommonOptions(bool Simulated, bool AsJson, bool IncludeIdentifiers, string? Device);
 
 
 

@@ -24,13 +24,17 @@ public sealed partial class TrayFlyoutWindow : Window
 {
    private const int LogicalWidth = 352;
    private readonly EmberMugController _controller;
+   private readonly TargetAdjustmentCoordinator _coordinator;
    private readonly Action _openHome;
    private readonly Action _openSettings;
    private readonly Action _openDevices;
    private readonly List<(TemperaturePreset Preset, Button Button, TextBlock Temperature)> _presets = [];
    private bool _closing;
-   private bool _writing;
    private bool _refreshing;
+   private bool _syncingSession;
+   private bool _committingUnit;
+   private EmberTemperatureUnit? _pendingUnit;
+   private string? _unitError;
    private int _pendingRefresh;
    private PointInt32 _anchor;
    private RectInt32 _workArea;
@@ -45,6 +49,16 @@ public sealed partial class TrayFlyoutWindow : Window
       _openSettings = openSettings ?? throw new ArgumentNullException(nameof(openSettings));
       _openDevices = openDevices ?? throw new ArgumentNullException(nameof(openDevices));
       InitializeComponent();
+
+      _coordinator = _controller.CreateTargetCoordinator();
+      _coordinator.StateChanged += (_, _) =>
+      {
+         if(!_syncingSession)
+         {
+            ScheduleRefresh();
+         }
+      };
+
       if(AppWindow.Presenter is OverlappedPresenter presenter)
       {
          presenter.IsAlwaysOnTop = true;
@@ -70,14 +84,16 @@ public sealed partial class TrayFlyoutWindow : Window
          // Only the interactive desktop has real outside clicks. Escape and navigation work on both.
          if(args.WindowActivationState == WindowActivationState.Deactivated && !_closing && TestDesktop.Requested is null)
          {
+            _ = _coordinator.FlushAsync();
             AppWindow.Hide();
          }
       };
-      AppWindow.Closing += (_, args) =>
+      AppWindow.Closing += (sender, args) =>
       {
          if(!_closing)
          {
             args.Cancel = true;
+            _ = _coordinator.FlushAsync();
             AppWindow.Hide();
          }
       };
@@ -96,6 +112,7 @@ public sealed partial class TrayFlyoutWindow : Window
    {
       if(AppWindow.IsVisible)
       {
+         _ = _coordinator.FlushAsync();
          AppWindow.Hide();
          return;
       }
@@ -106,6 +123,7 @@ public sealed partial class TrayFlyoutWindow : Window
          _anchor = new PointInt32(primary.X + primary.Width, primary.Y + primary.Height);
       }
       _workArea = DisplayArea.GetFromPoint(_anchor, DisplayAreaFallback.Nearest).WorkArea;
+      _unitError = null;
       QuickError.Visibility = Visibility.Collapsed;
       RefreshView();
       double previousScale = this.DpiScale();
@@ -172,6 +190,7 @@ public sealed partial class TrayFlyoutWindow : Window
    public void ForceClose()
    {
       _closing = true;
+      _coordinator.Dispose();
       _controller.PropertyChanged -= OnControllerPropertyChanged;
       Close();
    }
@@ -212,7 +231,8 @@ public sealed partial class TrayFlyoutWindow : Window
          Grid.SetColumn(button, index % columns);
          Grid.SetRow(button, index / columns);
          AutomationProperties.SetAutomationId(button, string.Create(CultureInfo.InvariantCulture, $"QuickPreset{index}"));
-         button.Click += async (_, _) => await WriteAsync(() => _controller.ApplyPresetAsync(preset));
+         TemperaturePreset captured = preset;
+         button.Click += (_, _) => ApplyPreset(captured);
          QuickPresets.Children.Add(button);
          _presets.Add((preset, button, temperature));
       }
@@ -221,27 +241,63 @@ public sealed partial class TrayFlyoutWindow : Window
 
 
    /// <summary>Only touch visible controls and dispatch background BLE events to WinUI.</summary>
-   private void OnControllerPropertyChanged(object? sender, PropertyChangedEventArgs e)
+   private void OnControllerPropertyChanged(object? sender, PropertyChangedEventArgs e) => ScheduleRefresh();
+
+
+
+   /// <summary>Coalesces controller and coordinator updates onto one WinUI dispatcher frame.</summary>
+   private void ScheduleRefresh()
    {
       if(Interlocked.Exchange(ref _pendingRefresh, 1) != 0)
       {
          return;
       }
+
       DispatcherQueue.TryEnqueue(() =>
       {
          Interlocked.Exchange(ref _pendingRefresh, 0);
-         if(!_closing && AppWindow.IsVisible)
+         if(!_closing)
          {
-            RefreshView();
+            SyncSessionState();
+            if(AppWindow.IsVisible)
+            {
+               RefreshView();
+            }
          }
       });
    }
 
 
 
-   /// <summary>Keep connection, coaster, heating and target states distinct.</summary>
+   /// <summary>Keeps coordinator and pending unit bound to the active connection session.</summary>
+   private void SyncSessionState()
+   {
+      bool connected = _controller.IsConnected;
+      ulong address = connected ? _controller.ConnectedAddress : 0;
+      long generation = _controller.ConnectionGeneration;
+      if(_coordinator.SessionAddress != address || _coordinator.SessionGeneration != generation)
+      {
+         _pendingUnit = null;
+         _unitError = null;
+      }
+
+      _syncingSession = true;
+      try
+      {
+         _coordinator.SyncConfirmedTarget(address, generation, connected ? _controller.TargetTempCelsius : null);
+      }
+      finally
+      {
+         _syncingSession = false;
+      }
+   }
+
+
+
+   /// <summary>Keep connection, coaster, heating and target states distinct without dimming controls.</summary>
    private void RefreshView()
    {
+      SyncSessionState();
       bool connected = _controller.IsConnected;
       ConnectedControls.Visibility = Units.Visibility = ConnectedDot.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
       OfflineControls.Visibility = connected ? Visibility.Collapsed : Visibility.Visible;
@@ -255,28 +311,48 @@ public sealed partial class TrayFlyoutWindow : Window
          return;
       }
 
+      EmberTemperatureUnit effectiveUnit = _pendingUnit ?? _controller.TemperatureUnit;
+      double? effectiveTarget = _coordinator.EffectiveTargetCelsius;
+      string effectiveTargetDisplay = effectiveTarget is <= 0
+         ? "Off"
+         : effectiveTarget is { } targetVal
+            ? EmberProtocolCodec.FormatTemperature(targetVal, effectiveUnit)
+            : _controller.TargetTempDisplay;
+
       QuickCharge.Text = _controller.BatteryChargeDisplay;
       QuickCoaster.Text = _controller.BatteryCoasterDisplay;
       ChargeFill.Width = 15 * Math.Clamp((_controller.Battery?.Percent ?? 0) / 100.0, 0, 1);
       QuickTemperature.Text = _controller.TrayStatus.IsEmpty ? "—" : _controller.CurrentTempDisplay;
-      QuickState.Text = _controller.TargetTempCelsius is <= 0 && !_controller.TrayStatus.IsEmpty
+      QuickState.Text = effectiveTarget is <= 0 && !_controller.TrayStatus.IsEmpty
          ? "Heater off" : _controller.LiquidStateDisplay;
-      QuickTarget.Text = _controller.TargetTempCelsius is <= 0 ? "Off" : _controller.TargetTempDisplay;
-      QuickDecrease.IsEnabled = !_writing && _controller.TargetTempCelsius > TemperaturePreset.MinCelsius;
-      QuickIncrease.IsEnabled = !_writing && _controller.TargetTempCelsius is > 0 and < TemperaturePreset.MaxCelsius;
+      QuickTarget.Text = effectiveTargetDisplay;
+      QuickDecrease.IsEnabled = effectiveTarget > TemperaturePreset.MinCelsius;
+      QuickIncrease.IsEnabled = effectiveTarget is > 0 and < TemperaturePreset.MaxCelsius;
       _refreshing = true;
-      QuickHeater.IsOn = _controller.IsHeaterOn;
+      QuickHeater.IsOn = effectiveTarget is > 0;
       _refreshing = false;
-      QuickHeater.IsEnabled = !_writing && _controller.TargetTempCelsius is not null;
-      QuickFahrenheit.IsChecked = _controller.TemperatureUnit == EmberTemperatureUnit.Fahrenheit;
-      QuickCelsius.IsChecked = _controller.TemperatureUnit == EmberTemperatureUnit.Celsius;
-      QuickCelsius.IsEnabled = QuickFahrenheit.IsEnabled = !_writing;
-      PresetHeading.Text = _controller.TargetTempCelsius is <= 0 ? "Resume heating with a preset" : "Presets";
+      QuickHeater.IsEnabled = _controller.TargetTempCelsius is not null || _coordinator.HasPendingChange;
+      QuickFahrenheit.IsChecked = effectiveUnit == EmberTemperatureUnit.Fahrenheit;
+      QuickCelsius.IsChecked = effectiveUnit == EmberTemperatureUnit.Celsius;
+      QuickCelsius.IsEnabled = QuickFahrenheit.IsEnabled = true;
+      PresetHeading.Text = effectiveTarget is <= 0 ? "Resume heating with a preset" : "Presets";
+
+      string? errorText = _coordinator.LastError ?? _unitError;
+      QuickError.Text = errorText ?? "";
+      QuickError.Visibility = string.IsNullOrEmpty(errorText) ? Visibility.Collapsed : Visibility.Visible;
+      RefreshPresetButtons(effectiveUnit, effectiveTargetDisplay);
+   }
+
+
+
+   /// <summary>Updates preset button labels, tooltips, and accent state for the effective unit and target.</summary>
+   private void RefreshPresetButtons(EmberTemperatureUnit effectiveUnit, string effectiveTargetDisplay)
+   {
       foreach((TemperaturePreset preset, Button button, TextBlock temperature) in _presets)
       {
-         button.IsEnabled = !_writing;
-         string value = EmberProtocolCodec.FormatTemperature(preset.TemperatureCelsius, _controller.TemperatureUnit);
-         bool active = string.Equals(value, _controller.TargetTempDisplay, StringComparison.Ordinal);
+         button.IsEnabled = true;
+         string value = EmberProtocolCodec.FormatTemperature(preset.TemperatureCelsius, effectiveUnit);
+         bool active = string.Equals(value, effectiveTargetDisplay, StringComparison.Ordinal);
          if(active != (button.Style is not null))
          {
             button.Style = active ? (Style)Application.Current.Resources["AccentButtonStyle"] : null;
@@ -292,33 +368,121 @@ public sealed partial class TrayFlyoutWindow : Window
 
 
 
-   /// <summary>Serialize writes and restore the last known state if the mug rejects a command.</summary>
-   private async Task WriteAsync(Func<Task> command)
+   /// <summary>Requests a preset target through the session coordinator without dropping rapid clicks.</summary>
+   private void ApplyPreset(TemperaturePreset preset)
    {
-      if(_writing || !_controller.IsConnected || _closing)
+      if(!_controller.IsConnected || _closing)
       {
          return;
       }
 
-      _writing = true;
-      QuickError.Visibility = Visibility.Collapsed;
+      _unitError = null;
+      _ = _coordinator.RequestTargetAsync(preset.TemperatureCelsius);
+   }
+
+
+
+   /// <summary>Send a heater toggle through the coordinator so Heater Off always preempts pending heating.</summary>
+   private void Heater_Toggled(object sender, RoutedEventArgs e)
+   {
+      if(_refreshing || !_controller.IsConnected || _closing)
+      {
+         return;
+      }
+
+      bool currentlyOn = _coordinator.EffectiveTargetCelsius is > 0;
+      if(QuickHeater.IsOn != currentlyOn)
+      {
+         _unitError = null;
+         double desired = QuickHeater.IsOn ? _controller.LastActiveTargetCelsius : 0;
+         _ = _coordinator.RequestTargetAsync(desired);
+      }
+   }
+
+
+
+   /// <summary>Step down in the active display unit without pausing or darkening the flyout.</summary>
+   private void Decrease_Click(object sender, RoutedEventArgs e)
+   {
+      _unitError = null;
+      _ = _coordinator.Step(-1, _pendingUnit ?? _controller.TemperatureUnit);
+   }
+
+
+
+   /// <summary>Step up in the active display unit without pausing or darkening the flyout.</summary>
+   private void Increase_Click(object sender, RoutedEventArgs e)
+   {
+      _unitError = null;
+      _ = _coordinator.Step(1, _pendingUnit ?? _controller.TemperatureUnit);
+   }
+
+
+
+   /// <summary>Queues latest-wins unit switches without dropping rapid clicks or canceling pending targets.</summary>
+   private void Unit_Click(object sender, RoutedEventArgs e)
+   {
+      if(!_controller.IsConnected || _closing)
+      {
+         return;
+      }
+
+      EmberTemperatureUnit unit = ReferenceEquals(sender, QuickCelsius) ? EmberTemperatureUnit.Celsius : EmberTemperatureUnit.Fahrenheit;
+      EmberTemperatureUnit effective = _pendingUnit ?? _controller.TemperatureUnit;
+      if(unit == effective)
+      {
+         RefreshView();
+         return;
+      }
+
+      _pendingUnit = unit;
+      _unitError = null;
+      RefreshView();
+      _ = CommitPendingUnitAsync();
+   }
+
+
+
+   /// <summary>Drains latest-wins display unit changes without blocking or dimming the flyout.</summary>
+   private async Task CommitPendingUnitAsync()
+   {
+      if(_committingUnit || !_controller.IsConnected || _closing)
+      {
+         return;
+      }
+
+      _committingUnit = true;
+      long generation = _controller.ConnectionGeneration;
       try
       {
-         Task pending = command();
-         if(!pending.IsCompleted && !_closing)
+         while(_pendingUnit is { } desired && _controller.IsConnected && !_closing && _controller.ConnectionGeneration == generation)
          {
-            RefreshView();
-         }
-         await pending;
-         if(!_closing && !_controller.LastWriteSucceeded)
-         {
-            QuickError.Text = "The mug didn’t accept that change. Try again.";
-            QuickError.Visibility = Visibility.Visible;
+            MugCommandResult result = await _controller.SetTemperatureUnitWithResultAsync(desired);
+            if(_closing || _controller.ConnectionGeneration != generation)
+            {
+               return;
+            }
+
+            if(!result.Succeeded)
+            {
+               _unitError = "The mug didn’t accept that unit change. Try again.";
+               if(_pendingUnit == desired)
+               {
+                  _pendingUnit = null;
+               }
+               return;
+            }
+
+            if(_pendingUnit == desired)
+            {
+               _pendingUnit = null;
+               return;
+            }
          }
       }
       finally
       {
-         _writing = false;
+         _committingUnit = false;
          if(!_closing)
          {
             RefreshView();
@@ -328,47 +492,13 @@ public sealed partial class TrayFlyoutWindow : Window
 
 
 
-   /// <summary>Send a heater command only for a user action.</summary>
-   private async void Heater_Toggled(object sender, RoutedEventArgs e)
-   {
-      if(!_refreshing && QuickHeater.IsOn != _controller.IsHeaterOn)
-      {
-         await WriteAsync(() => _controller.ToggleHeaterAsync());
-      }
-   }
-
-
-
-   /// <summary>Step down in the current units.</summary>
-   private async void Decrease_Click(object sender, RoutedEventArgs e) => await WriteAsync(() => _controller.AdjustTargetTemperatureAsync(-1));
-
-
-
-   /// <summary>Step up in the current units.</summary>
-   private async void Increase_Click(object sender, RoutedEventArgs e) => await WriteAsync(() => _controller.AdjustTargetTemperatureAsync(1));
-
-
-
-   /// <summary>Show both units and avoid sending a redundant command.</summary>
-   private async void Unit_Click(object sender, RoutedEventArgs e)
-   {
-      EmberTemperatureUnit unit = ReferenceEquals(sender, QuickCelsius) ? EmberTemperatureUnit.Celsius : EmberTemperatureUnit.Fahrenheit;
-      if(unit == _controller.TemperatureUnit)
-      {
-         RefreshView();
-         return;
-      }
-      await WriteAsync(() => _controller.SetTemperatureUnitAsync(unit));
-   }
-
-
-
-   /// <summary>Escape dismisses the panel without affecting the mug.</summary>
+   /// <summary>Escape dismisses the panel after flushing any pending target adjustment.</summary>
    private void Flyout_KeyDown(object sender, KeyRoutedEventArgs e)
    {
       if(e.Key == VirtualKey.Escape)
       {
          e.Handled = true;
+         _ = _coordinator.FlushAsync();
          AppWindow.Hide();
       }
    }
@@ -393,6 +523,7 @@ public sealed partial class TrayFlyoutWindow : Window
    /// <summary>Close the popup before activating the destination window.</summary>
    private void Navigate(Action show)
    {
+      _ = _coordinator.FlushAsync();
       AppWindow.Hide();
       show();
    }

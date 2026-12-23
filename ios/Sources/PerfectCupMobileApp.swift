@@ -24,11 +24,23 @@ private enum MobileSection: String, CaseIterable, Identifiable {
    }
 }
 
+private final class MobileNotificationDelegate: NSObject, UNUserNotificationCenterDelegate, Sendable {
+   func userNotificationCenter(
+      _ center: UNUserNotificationCenter,
+      willPresent notification: UNNotification
+   ) async -> UNNotificationPresentationOptions {
+      [.banner, .sound]
+   }
+}
+
 @main
 struct PerfectCupMobileApp: App {
    @State private var controller: EmberMugController
+   private let notificationDelegate = MobileNotificationDelegate()
 
    init() {
+      let delegate = notificationDelegate
+      UNUserNotificationCenter.current().delegate = delegate
       let transport = CoreBluetoothEmberTransport()
       let mugController = EmberMugController(transport: transport)
       mugController.onAlert = { alert in
@@ -97,7 +109,7 @@ private struct AdaptiveMobileShell: View {
    private func detailView(for section: MobileSection) -> some View {
       switch section {
       case .home:
-         MugDashboardView(controller: controller)
+         MugDashboardView(controller: controller, onOpenDevices: { selectedSection = .devices })
             .navigationTitle("PerfectCup")
       case .devices:
          DevicesView(controller: controller, makeLiveTransport: { CoreBluetoothEmberTransport() })

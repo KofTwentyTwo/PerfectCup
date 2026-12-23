@@ -14,7 +14,9 @@ public sealed class MugConnections(EmberMugController initial, AppSettings setti
    private readonly List<EmberMugController> _others = [];
    private readonly HashSet<ulong> _paused = [];
    private readonly SemaphoreSlim _gate = new(1, 1);
+   private readonly Lock _pollLock = new();
    private readonly CancellationTokenSource _shutdown = new();
+   private CancellationTokenSource? _activePollCts;
 
 
 
@@ -41,7 +43,9 @@ public sealed class MugConnections(EmberMugController initial, AppSettings setti
          return;
       }
 
-      CancellationToken token = _shutdown.Token;
+      using var pollCts = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
+      SetActivePollCts(pollCts);
+      CancellationToken token = pollCts.Token;
       try
       {
          foreach(EmberMugController session in Connected.ToArray())
@@ -80,11 +84,23 @@ public sealed class MugConnections(EmberMugController initial, AppSettings setti
       }
       catch(OperationCanceledException) when(token.IsCancellationRequested)
       {
-         // Normal shutdown while Windows is waiting on a Bluetooth operation.
+         // Normal shutdown or preempted by an explicit user command.
       }
       finally
       {
+         SetActivePollCts(null);
          _gate.Release();
+      }
+   }
+
+
+
+   /// <summary>Updates the active poll cancellation source under lock.</summary>
+   private void SetActivePollCts(CancellationTokenSource? cts)
+   {
+      lock(_pollLock)
+      {
+         _activePollCts = cts;
       }
    }
 
@@ -143,7 +159,8 @@ public sealed class MugConnections(EmberMugController initial, AppSettings setti
    /// <summary>Switches to an open session without dropping it or starts a manual connection.</summary>
    public async Task ConnectAsync(ulong address)
    {
-      await _gate.WaitAsync();
+      CancelActivePoll();
+      await _gate.WaitAsync(_shutdown.Token);
       try
       {
          _paused.Remove(address);
@@ -158,7 +175,7 @@ public sealed class MugConnections(EmberMugController initial, AppSettings setti
          else if(Active.IsConnected && settings.ConnectMultipleMugs && !Active.IsSimulated)
          {
             EmberMugController session = createSession();
-            await session.ConnectAsync(address, remember: false);
+            await session.ConnectAsync(address, remember: false, _shutdown.Token);
             if(session.IsConnected)
             {
                await ActivateAsync(session);
@@ -171,7 +188,7 @@ public sealed class MugConnections(EmberMugController initial, AppSettings setti
          }
          else
          {
-            await Active.ConnectAsync(address);
+            await Active.ConnectAsync(address, _shutdown.Token);
          }
       }
       finally
@@ -185,12 +202,13 @@ public sealed class MugConnections(EmberMugController initial, AppSettings setti
    /// <summary>Honors an explicit disconnect until manual reconnection or the next app launch.</summary>
    public async Task DisconnectAsync()
    {
+      CancelActivePoll();
       EmberMugController requested = Active;
-      await _gate.WaitAsync();
+      await _gate.WaitAsync(_shutdown.Token);
       try
       {
          _paused.Add(requested.ConnectedAddress);
-         await requested.DisconnectAsync();
+         await requested.DisconnectAsync(cancellationToken: _shutdown.Token);
          if(_others.FirstOrDefault(item => item.IsConnected) is { } next)
          {
             await ActivateAsync(next);
@@ -207,14 +225,15 @@ public sealed class MugConnections(EmberMugController initial, AppSettings setti
    /// <summary>Closes physical sessions before entering the demo, then resumes discovery on return.</summary>
    public async Task SwitchTransportAsync(IEmberBluetoothTransport transport)
    {
-      await _gate.WaitAsync();
+      CancelActivePoll();
+      await _gate.WaitAsync(_shutdown.Token);
       try
       {
          await CloseOthersAsync();
-         await Active.SwitchTransportAsync(transport);
+         await Active.SwitchTransportAsync(transport, _shutdown.Token);
          if(Active.IsSimulated)
          {
-            await Active.ConnectAsync(SimulatedEmberTransport.DefaultAddress);
+            await Active.ConnectAsync(SimulatedEmberTransport.DefaultAddress, _shutdown.Token);
          }
       }
       finally
@@ -223,6 +242,17 @@ public sealed class MugConnections(EmberMugController initial, AppSettings setti
       }
 
       await PollAsync();
+   }
+
+
+
+   /// <summary>Cancels any in-flight background poll so manual user actions execute immediately.</summary>
+   private void CancelActivePoll()
+   {
+      lock(_pollLock)
+      {
+         _activePollCts?.Cancel();
+      }
    }
 
 

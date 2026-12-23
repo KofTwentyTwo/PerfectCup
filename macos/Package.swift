@@ -8,7 +8,8 @@ let package = Package(
    name: "PerfectCupMac",
    platforms: [.macOS(.v14)],
    products: [
-      .executable(name: "PerfectCupMac", targets: ["PerfectCupMac"])
+      .executable(name: "PerfectCupMac", targets: ["PerfectCupMac"]),
+      .executable(name: "perfectcup", targets: ["PerfectCupCli"])
    ],
    dependencies: [
       .package(path: "../apple")
@@ -22,6 +23,21 @@ let package = Package(
          ],
          path: "Sources/PerfectCupMac"
       ),
+      .target(
+         name: "PerfectCupCliCore",
+         dependencies: [
+            .product(name: "PerfectCupCore", package: "apple")
+         ],
+         path: "Sources/PerfectCupCliCore"
+      ),
+      .executableTarget(
+         name: "PerfectCupCli",
+         dependencies: [
+            "PerfectCupCliCore",
+            .product(name: "PerfectCupCore", package: "apple")
+         ],
+         path: "Sources/PerfectCupCli"
+      ),
       .testTarget(
          name: "PerfectCupMacTests",
          dependencies: [
@@ -29,6 +45,14 @@ let package = Package(
             .product(name: "PerfectCupCore", package: "apple")
          ],
          path: "Tests/PerfectCupMacTests"
+      ),
+      .testTarget(
+         name: "PerfectCupCliTests",
+         dependencies: [
+            "PerfectCupCliCore",
+            .product(name: "PerfectCupCore", package: "apple")
+         ],
+         path: "Tests/PerfectCupCliTests"
       )
    ]
 )

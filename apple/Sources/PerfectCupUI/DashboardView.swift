@@ -7,11 +7,14 @@ import SwiftUI
 
 public struct MugDashboardView: View {
    @Bindable var controller: EmberMugController
+   let onOpenDevices: (() -> Void)?
    @State private var draftTargetDisplay: Double = 131.0
    @State private var isEditingTarget = false
+   @State private var hasPendingDraft = false
 
-   public init(controller: EmberMugController) {
+   public init(controller: EmberMugController, onOpenDevices: (() -> Void)? = nil) {
       self.controller = controller
+      self.onOpenDevices = onOpenDevices
    }
 
    public var body: some View {
@@ -30,10 +33,15 @@ public struct MugDashboardView: View {
          .padding()
       }
       .onAppear { syncDraftFromController() }
+      .onChange(of: controller.connectionGeneration) { _, _ in
+         hasPendingDraft = false
+         syncDraftFromController()
+      }
       .onChange(of: controller.targetTempCelsius) { _, _ in
-         if !isEditingTarget { syncDraftFromController() }
+         if !isEditingTarget && !hasPendingDraft { syncDraftFromController() }
       }
       .onChange(of: controller.temperatureUnit) { _, _ in
+         hasPendingDraft = false
          syncDraftFromController()
       }
    }
@@ -50,22 +58,33 @@ public struct MugDashboardView: View {
             .foregroundStyle(.secondary)
             .multilineTextAlignment(.center)
             .frame(maxWidth: 380)
-         HStack(spacing: 12) {
-            Button {
-               Task { await controller.startScan() }
-            } label: {
-               Label(controller.isScanning ? "Scanning..." : "Scan for Mugs", systemImage: "antenna.radiowaves.left.and.right")
+         ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+               disconnectedActionButtons
             }
-            .buttonStyle(.borderedProminent)
-            .tint(PerfectCupTheme.brandStart)
-            .disabled(controller.isScanning)
-
-            Button {
-               Task { await controller.connectDemoMug() }
-            } label: {
-               Label("Connect Demo Mug", systemImage: "sparkles")
+            VStack(spacing: 10) {
+               disconnectedActionButtons
             }
-            .buttonStyle(.bordered)
+         }
+         if !controller.discoveredMugs.isEmpty {
+            VStack(spacing: 6) {
+               ForEach(controller.discoveredMugs.prefix(3)) { mug in
+                  Button {
+                     Task { await controller.connect(deviceId: mug.id) }
+                  } label: {
+                     HStack {
+                        Text(mug.localName)
+                           .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Text("Connect")
+                           .font(.caption)
+                           .foregroundStyle(.secondary)
+                     }
+                     .frame(maxWidth: 320)
+                  }
+                  .buttonStyle(.bordered)
+               }
+            }
          }
          Text(controller.statusMessage)
             .font(.caption)
@@ -74,6 +93,28 @@ public struct MugDashboardView: View {
       .frame(maxWidth: .infinity)
       .padding(28)
       .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+   }
+
+   @ViewBuilder
+   private var disconnectedActionButtons: some View {
+      Button {
+         Task {
+            await controller.startScan()
+            onOpenDevices?()
+         }
+      } label: {
+         Label(controller.isScanning ? "Scanning..." : "Scan for Mugs", systemImage: "antenna.radiowaves.left.and.right")
+      }
+      .buttonStyle(.borderedProminent)
+      .tint(PerfectCupTheme.brandStart)
+      .disabled(controller.isScanning)
+
+      Button {
+         Task { await controller.connectDemoMug() }
+      } label: {
+         Label("Connect Demo Mug", systemImage: "sparkles")
+      }
+      .buttonStyle(.bordered)
    }
 
    private var temperatureHeroCard: some View {
@@ -149,48 +190,86 @@ public struct MugDashboardView: View {
                step: range.step
             ) { editing in
                isEditingTarget = editing
+               if editing {
+                  hasPendingDraft = true
+               }
             }
             .tint(PerfectCupTheme.brandStart)
 
-            HStack(spacing: 10) {
-               Button {
-                  let targetC = MugDashboardState.displayValueToTargetCelsius(draftTargetDisplay, unit: controller.temperatureUnit)
-                  Task { await controller.setTargetTemperatureCelsius(targetC) }
-               } label: {
-                  Label("Apply Target", systemImage: "checkmark.circle.fill")
+            ViewThatFits(in: .horizontal) {
+               HStack(spacing: 10) {
+                  targetActionButtons
+                  Spacer()
+                  refreshButton
                }
-               .buttonStyle(.borderedProminent)
-               .tint(PerfectCupTheme.brandStart)
-
-               Button {
-                  Task { await controller.toggleHeater() }
-               } label: {
-                  Label(controller.heaterActionLabel, systemImage: controller.isHeaterOn ? "flame.slash" : "flame.fill")
-               }
-               .buttonStyle(.bordered)
-
-               if controller.isSimulated {
-                  Button {
-                     Task { await controller.simulateDemoThermalStep() }
-                  } label: {
-                     Label("Step Temp", systemImage: "forward.fill")
+               VStack(alignment: .leading, spacing: 8) {
+                  HStack(spacing: 8) {
+                     applyTargetButton
+                     toggleHeaterButton
                   }
-                  .buttonStyle(.bordered)
+                  HStack(spacing: 8) {
+                     if controller.isSimulated {
+                        stepDemoButton
+                     }
+                     Spacer()
+                     refreshButton
+                  }
                }
-
-               Spacer()
-               Button {
-                  Task { await controller.refreshAllCharacteristics() }
-               } label: {
-                  Image(systemName: "arrow.clockwise")
-               }
-               .buttonStyle(.bordered)
-               .accessibilityLabel("Refresh mug telemetry")
             }
          }
       }
       .padding(18)
       .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+   }
+
+   @ViewBuilder
+   private var targetActionButtons: some View {
+      applyTargetButton
+      toggleHeaterButton
+      if controller.isSimulated {
+         stepDemoButton
+      }
+   }
+
+   private var applyTargetButton: some View {
+      Button {
+         let targetC = MugDashboardState.displayValueToTargetCelsius(draftTargetDisplay, unit: controller.temperatureUnit)
+         hasPendingDraft = false
+         Task { await controller.setTargetTemperatureCelsius(targetC) }
+      } label: {
+         Label("Apply Target", systemImage: "checkmark.circle.fill")
+      }
+      .buttonStyle(.borderedProminent)
+      .tint(PerfectCupTheme.brandStart)
+   }
+
+   private var toggleHeaterButton: some View {
+      Button {
+         hasPendingDraft = false
+         Task { await controller.toggleHeater() }
+      } label: {
+         Label(controller.heaterActionLabel, systemImage: controller.isHeaterOn ? "flame.slash" : "flame.fill")
+      }
+      .buttonStyle(.bordered)
+   }
+
+   private var stepDemoButton: some View {
+      Button {
+         Task { await controller.simulateDemoThermalStep() }
+      } label: {
+         Label("Step Temp", systemImage: "forward.fill")
+      }
+      .buttonStyle(.bordered)
+   }
+
+   private var refreshButton: some View {
+      Button {
+         Task { await controller.refreshAllCharacteristics() }
+      } label: {
+         Image(systemName: "arrow.clockwise")
+      }
+      .buttonStyle(.bordered)
+      .accessibilityLabel("Refresh mug telemetry")
    }
 
    private var presetsCard: some View {

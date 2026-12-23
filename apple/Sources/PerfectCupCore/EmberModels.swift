@@ -89,6 +89,18 @@ public enum EmberUuids {
       kindByUuid[uuid.lowercased()]
    }
 
+   /// Returns true for secret authentication characteristics (DSK and UDSK) whose raw payloads must never be logged or displayed.
+   public static func isSensitive(_ uuid: String) -> Bool {
+      guard let kind = characteristicKind(for: uuid) else { return false }
+      return kind == .dsk || kind == .udsk
+   }
+
+   /// Returns true for characteristics carrying personal or device-identifying values redacted from share-safe exports.
+   public static func isIdentifying(_ uuid: String) -> Bool {
+      guard let kind = characteristicKind(for: uuid) else { return false }
+      return kind == .mugName || kind == .mugId || kind == .lastLocation
+   }
+
    public static func characteristicName(for uuid: String) -> String {
       switch characteristicKind(for: uuid) {
       case .mugName: return "Mug Name"

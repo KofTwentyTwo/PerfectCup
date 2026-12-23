@@ -35,8 +35,13 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
    private readonly TimeProvider _timeProvider;
    private readonly MugAlertEvaluator _alertEvaluator = new();
    private readonly BatteryEnduranceTracker _enduranceTracker;
+   private readonly SemaphoreSlim _commandGate = new(1, 1);
+   private readonly Dictionary<Guid, long> _characteristicWriteSequences = [];
+   private readonly bool _persistAlertState;
    private IEmberBluetoothTransport _transport;
    private double _lastActiveTargetCelsius = TemperaturePreset.DefaultCelsius;
+   private long _connectionGeneration;
+   private long _operationSequence;
    private bool _disposed;
 
 
@@ -46,8 +51,23 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
 
 
 
+   /// <summary>Whether the most recent full GATT refresh succeeded.</summary>
+   public bool LastRefreshSucceeded { get; private set; }
+
+
+
    /// <summary>Whether a full poll returned a fresh battery reading.</summary>
    public bool LastBatteryReadSucceeded { get; private set; }
+
+
+
+   /// <summary>Monotonic counter incremented whenever a connection session starts, drops, or changes transport.</summary>
+   public long ConnectionGeneration => _connectionGeneration;
+
+
+
+   /// <summary>Most recent non-zero target temperature used when resuming heating.</summary>
+   public double LastActiveTargetCelsius => _lastActiveTargetCelsius;
 
 
 
@@ -58,7 +78,8 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
       SettingsStore<AppSettings> settingsStore,
       IActivityLog log,
       TimeProvider? timeProvider = null,
-      BatteryEnduranceStore? enduranceStore = null)
+      BatteryEnduranceStore? enduranceStore = null,
+      bool persistAlertState = true)
    {
       ArgumentNullException.ThrowIfNull(transport);
       ArgumentNullException.ThrowIfNull(settings);
@@ -71,10 +92,24 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
       _log = log;
       _timeProvider = timeProvider ?? TimeProvider.System;
       _enduranceTracker = new BatteryEnduranceTracker(enduranceStore ?? AppIdentity.BatteryEnduranceStore);
+      _persistAlertState = persistAlertState;
       IsSimulated = transport is SimulatedEmberTransport;
 
       AttachTransport(transport);
       RefreshTrayStatus();
+   }
+
+
+
+   /// <summary>Creates a session-bound target temperature coordinator backed by this controller.</summary>
+   public TargetAdjustmentCoordinator CreateTargetCoordinator(TimeSpan? debounceDelay = null)
+   {
+      var coordinator = new TargetAdjustmentCoordinator(
+         (targetCelsius, token) => SetTargetTemperatureWithResultAsync(targetCelsius, token),
+         _timeProvider,
+         debounceDelay);
+      coordinator.ResetForSession(IsConnected ? ConnectedAddress : 0, _connectionGeneration, TargetTempCelsius);
+      return coordinator;
    }
 
 
@@ -407,6 +442,12 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
 
 
 
+   /// <summary>Turns the heater off or resumes heating and returns the per-operation command outcome.</summary>
+   public Task<MugCommandResult> ToggleHeaterWithResultAsync(CancellationToken cancellationToken = default)
+      => SetTargetTemperatureWithResultAsync(IsHeaterOn ? 0.0 : _lastActiveTargetCelsius, cancellationToken);
+
+
+
    /// <summary>Arms a Guided Battery Endurance Calibration run and sets the mug's calibration target temperature.</summary>
    public async Task<bool> StartGuidedCalibrationAsync(
       double targetTempCelsius = BatteryEnduranceTracker.CalibrationTargetCelsius,
@@ -418,8 +459,8 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
          return false;
       }
 
-      await SetTargetTemperatureCelsiusAsync(targetTempCelsius, cancellationToken);
-      if(!LastWriteSucceeded)
+      MugCommandResult result = await SetTargetTemperatureWithResultAsync(targetTempCelsius, cancellationToken);
+      if(!result.Succeeded)
       {
          return false;
       }
@@ -659,6 +700,8 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
             ResetTelemetry();
          }
 
+         _connectionGeneration++;
+         _characteristicWriteSequences.Clear();
          ConnectionState = ConnectionState.Connecting;
          StatusMessage = $"Connecting to {addressText}...";
          RefreshTrayStatus();
@@ -669,17 +712,7 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
 
          ConnectedAddress = bluetoothAddress;
          ConnectedAddressText = addressText;
-         DiscoveredMug? known = DiscoveredMugs.FirstOrDefault(item => item.BluetoothAddress == bluetoothAddress);
-         if(known is not null)
-         {
-            SelectedMug = known;
-            ModelInfo = known.ModelInfo;
-            ConnectedRssi = known.Rssi;
-            if(string.IsNullOrWhiteSpace(MugName))
-            {
-               MugName = known.LocalName;
-            }
-         }
+         ApplyKnownMugMetadata(bluetoothAddress);
 
          IsConnected = true;
          ConnectionState = ConnectionState.Connected;
@@ -701,6 +734,26 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
          ConnectionState = ConnectionState.Disconnected;
          RefreshTrayStatus();
          RecordError($"Failed to connect to {addressText}", ex);
+      }
+   }
+
+
+
+   /// <summary>Copies cached discovery metadata into live session properties on connect.</summary>
+   private void ApplyKnownMugMetadata(ulong bluetoothAddress)
+   {
+      DiscoveredMug? known = DiscoveredMugs.FirstOrDefault(item => item.BluetoothAddress == bluetoothAddress);
+      if(known is null)
+      {
+         return;
+      }
+
+      SelectedMug = known;
+      ModelInfo = known.ModelInfo;
+      ConnectedRssi = known.Rssi;
+      if(string.IsNullOrWhiteSpace(MugName))
+      {
+         MugName = known.LocalName;
       }
    }
 
@@ -732,6 +785,8 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
       }
 
       ResetTelemetry();
+      _connectionGeneration++;
+      _characteristicWriteSequences.Clear();
       ConnectionState = ConnectionState.Disconnected;
       IsConnected = false;
 
@@ -753,26 +808,27 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
    /// <summary>Reads every GATT characteristic exposed by the connected mug and updates all decoded properties.</summary>
    public async Task RefreshAllCharacteristicsAsync(CancellationToken cancellationToken = default)
    {
+      LastRefreshSucceeded = false;
       if(!IsConnected)
       {
          return;
       }
 
+      long startGeneration = _connectionGeneration;
+      long startSequence = Interlocked.Read(ref _operationSequence);
       try
       {
          LastBatteryReadSucceeded = false;
          IReadOnlyList<GattCharacteristicSnapshot> snapshots = await _transport.ReadAllCharacteristicsAsync(cancellationToken);
-         GattCharacteristics.Clear();
-         foreach(GattCharacteristicSnapshot snapshot in snapshots)
+         if(!IsConnected || _connectionGeneration != startGeneration)
          {
-            GattCharacteristics.Add(snapshot);
-            if(snapshot.ReadError is null && snapshot.RawBytes.Length > 0)
-            {
-               ApplyCharacteristicPayload(snapshot.CharacteristicUuid, snapshot.RawBytes);
-            }
+            return;
          }
 
+         ApplyRefreshedSnapshots(snapshots, startSequence);
+
          LastSyncUtc = _timeProvider.GetUtcNow();
+         LastRefreshSucceeded = true;
          LastBatteryReadSucceeded = snapshots.Any(item => item.CharacteristicUuid == EmberUuids.Battery && item.ReadError is null && item.RawBytes.Length >= 2);
          RecordTelemetrySample(LastBatteryReadSucceeded);
          EvaluateAlerts();
@@ -792,23 +848,55 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
 
 
 
+   /// <summary>Applies polled snapshots while rejecting characteristics overwritten by newer commands.</summary>
+   private void ApplyRefreshedSnapshots(IReadOnlyList<GattCharacteristicSnapshot> snapshots, long pollStartSequence)
+   {
+      var preserved = GattCharacteristics.ToDictionary(item => item.CharacteristicUuid);
+      GattCharacteristics.Clear();
+      foreach(GattCharacteristicSnapshot snapshot in snapshots)
+      {
+         bool supersededByNewerWrite = _characteristicWriteSequences.TryGetValue(snapshot.CharacteristicUuid, out long writeSeq)
+            && writeSeq > pollStartSequence;
+         if(supersededByNewerWrite && preserved.TryGetValue(snapshot.CharacteristicUuid, out GattCharacteristicSnapshot? newerSnapshot))
+         {
+            GattCharacteristics.Add(newerSnapshot);
+            continue;
+         }
+
+         GattCharacteristics.Add(snapshot);
+         if(!supersededByNewerWrite && snapshot.ReadError is null && snapshot.RawBytes.Length > 0)
+         {
+            ApplyCharacteristicPayload(snapshot.CharacteristicUuid, snapshot.RawBytes);
+         }
+      }
+   }
+
+
+
    /// <summary>Writes a new target temperature in Celsius (0 for heater off, or 49..63°C).</summary>
-   public async Task SetTargetTemperatureCelsiusAsync(double celsius, CancellationToken cancellationToken = default)
+   public Task SetTargetTemperatureCelsiusAsync(double celsius, CancellationToken cancellationToken = default)
+      => SetTargetTemperatureWithResultAsync(celsius, cancellationToken);
+
+
+
+   /// <summary>Writes a new target temperature in Celsius and returns an isolated command outcome.</summary>
+   public Task<MugCommandResult> SetTargetTemperatureWithResultAsync(double celsius, CancellationToken cancellationToken = default)
    {
       if(!IsConnected)
       {
-         return;
+         return Task.FromResult(MugCommandResult.Failure("Connect to a mug before changing target temperature."));
       }
 
       double normalized = celsius == 0 ? 0 : Math.Clamp(Math.Round(celsius, 2), TemperaturePreset.MinCelsius, TemperaturePreset.MaxCelsius);
       byte[] payload = EmberProtocolCodec.EncodeTargetTemperatureCelsius(normalized);
-      await WriteAndApplyAsync(
+      return WriteAndApplyAsync(
          EmberUuids.TargetTemperature,
          payload,
          normalized == 0
             ? "Turned mug heater off."
             : $"Set target temperature to {EmberProtocolCodec.FormatTemperature(normalized, TemperatureUnit)}.",
-         cancellationToken);
+         cancellationToken,
+         confirmedTargetCelsius: normalized);
    }
 
 
@@ -821,12 +909,7 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
          return;
       }
 
-      int sign = Math.Sign(direction);
-      double baseline = TargetTempCelsius is > 0 ? TargetTempCelsius.Value : 55.0;
-      double nextCelsius = TemperatureUnit == EmberTemperatureUnit.Fahrenheit
-         ? EmberProtocolCodec.FahrenheitToCelsius(MugDashboardState.TargetToDisplayValue(baseline, TemperatureUnit) + sign)
-         : baseline + (sign * 0.5);
-
+      double nextCelsius = MugDashboardState.StepTargetCelsius(TargetTempCelsius, Math.Sign(direction), TemperatureUnit);
       await SetTargetTemperatureCelsiusAsync(nextCelsius, cancellationToken);
    }
 
@@ -843,10 +926,16 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
 
    /// <summary>Writes the display temperature unit (°C or °F) to the mug.</summary>
    public Task SetTemperatureUnitAsync(EmberTemperatureUnit unit, CancellationToken cancellationToken = default)
+      => SetTemperatureUnitWithResultAsync(unit, cancellationToken);
+
+
+
+   /// <summary>Writes the display temperature unit (°C or °F) and returns an isolated command outcome.</summary>
+   public Task<MugCommandResult> SetTemperatureUnitWithResultAsync(EmberTemperatureUnit unit, CancellationToken cancellationToken = default)
    {
       if(!IsConnected)
       {
-         return Task.CompletedTask;
+         return Task.FromResult(MugCommandResult.Failure("Connect to a mug before switching temperature units."));
       }
 
       byte[] payload = EmberProtocolCodec.EncodeTemperatureUnit(unit);
@@ -861,10 +950,16 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
 
    /// <summary>Writes a new RGBA LED colour to the mug.</summary>
    public Task SetLedColorAsync(EmberLedColor color, CancellationToken cancellationToken = default)
+      => SetLedColorWithResultAsync(color, cancellationToken);
+
+
+
+   /// <summary>Writes a new RGBA LED colour and returns an isolated command outcome.</summary>
+   public Task<MugCommandResult> SetLedColorWithResultAsync(EmberLedColor color, CancellationToken cancellationToken = default)
    {
       if(!IsConnected)
       {
-         return Task.CompletedTask;
+         return Task.FromResult(MugCommandResult.Failure("Connect to a mug before changing the LED color."));
       }
 
       return WriteAndApplyAsync(
@@ -1047,22 +1142,22 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
 
 
 
-   /// <summary>Builds a redacted JSON snapshot of full mug state and GATT characteristics for debugging.</summary>
-   public string BuildDebugJson()
+   /// <summary>Builds a share-safe redacted JSON snapshot of mug state and GATT characteristics for debugging.</summary>
+   public string BuildDebugJson(bool includeIdentifiers = false)
    {
       var snapshot = new EmberDebugSnapshot
       {
          CapturedUtc = _timeProvider.GetUtcNow(),
          ConnectionState = ConnectionState.ToString(),
          IsSimulated = IsSimulated,
-         BluetoothAddress = ConnectedAddressText,
-         MugName = MugName,
+         BluetoothAddress = includeIdentifiers ? ConnectedAddressText : "[REDACTED]",
+         MugName = includeIdentifiers ? MugName : "[REDACTED]",
          ModelName = ModelInfo.DisplayName,
          ModelCode = ModelInfo.ModelCode,
          DeviceColour = ModelInfo.Colour.ToString(),
          CapacityMl = ModelInfo.CapacityMl,
-         SerialNumber = MugMeta?.SerialNumber ?? "",
-         MugId = MugMeta?.MugId ?? "",
+         SerialNumber = includeIdentifiers ? (MugMeta?.SerialNumber ?? "") : "[REDACTED]",
+         MugId = includeIdentifiers ? (MugMeta?.MugId ?? "") : "[REDACTED]",
          Rssi = ConnectedRssi,
          CurrentTempCelsius = CurrentTempCelsius,
          TargetTempCelsius = TargetTempCelsius,
@@ -1077,7 +1172,7 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
          BatteryTempCelsius = Battery?.TemperatureCelsius,
          BatteryVoltage = BatteryVoltage,
          BatteryHealthStatus = BatteryHealthStatus,
-         BatteryEndurance = BatteryEndurance,
+         BatteryEndurance = includeIdentifiers ? BatteryEndurance : BatteryEndurance with { MugKey = "[REDACTED]" },
          LedColorHex = LedColor.ToRgbaHex(),
          FirmwareSummary = FirmwareDisplay,
          MugClock = MugDateTimeZone?.ToString("O", CultureInfo.InvariantCulture) ?? "",
@@ -1090,14 +1185,19 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
       {
          bool isSecretCharacteristic = item.CharacteristicUuid == EmberUuids.Dsk
             || item.CharacteristicUuid == EmberUuids.Udsk;
+         bool isIdentifyingCharacteristic = !includeIdentifiers
+            && (item.CharacteristicUuid == EmberUuids.MugName
+               || item.CharacteristicUuid == EmberUuids.MugId
+               || item.CharacteristicUuid == EmberUuids.LastLocation);
+         bool redactPayload = isSecretCharacteristic || isIdentifyingCharacteristic;
          snapshot.Characteristics.Add(new EmberGattDebugEntry
          {
             ServiceUuid = item.ServiceUuid.ToString("D"),
             CharacteristicUuid = item.CharacteristicUuid.ToString("D"),
             Name = item.Name,
             Properties = item.Properties,
-            HexValue = isSecretCharacteristic ? "[REDACTED]" : item.HexValue,
-            DecodedValue = isSecretCharacteristic ? "[REDACTED]" : item.DecodedValue,
+            HexValue = redactPayload ? "[REDACTED]" : item.HexValue,
+            DecodedValue = redactPayload ? "[REDACTED]" : item.DecodedValue,
             ReadError = item.ReadError,
             UpdatedUtc = item.UpdatedUtc,
          });
@@ -1170,6 +1270,7 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
       _disposed = true;
       DetachTransport(_transport);
       await _transport.DisposeAsync();
+      _commandGate.Dispose();
    }
 
 
@@ -1177,10 +1278,17 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
    /// <summary>Reads a single characteristic, updates decoded state, and refreshes the corresponding debug table entry.</summary>
    private async Task RefreshSingleCharacteristicAsync(Guid characteristicUuid, CancellationToken cancellationToken)
    {
+      long startGeneration = _connectionGeneration;
+      long startSequence = Interlocked.Read(ref _operationSequence);
       try
       {
          byte[]? raw = await _transport.ReadCharacteristicAsync(characteristicUuid, cancellationToken);
-         if(raw is null || raw.Length == 0)
+         if(raw is null || raw.Length == 0 || !IsConnected || _connectionGeneration != startGeneration)
+         {
+            return;
+         }
+
+         if(_characteristicWriteSequences.TryGetValue(characteristicUuid, out long writeSeq) && writeSeq > startSequence)
          {
             return;
          }
@@ -1201,12 +1309,23 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
 
 
 
-   /// <summary>Writes a characteristic payload, updates local state, logs the write, and notifies listeners.</summary>
-   private async Task WriteAndApplyAsync(Guid characteristicUuid, byte[] payload, string successMessage, CancellationToken cancellationToken)
+   /// <summary>Serializes a characteristic write, updates local state, logs the write, and returns an isolated outcome.</summary>
+   private async Task<MugCommandResult> WriteAndApplyAsync(
+      Guid characteristicUuid,
+      byte[] payload,
+      string successMessage,
+      CancellationToken cancellationToken,
+      double? confirmedTargetCelsius = null)
    {
-      LastWriteSucceeded = false;
+      await _commandGate.WaitAsync(cancellationToken);
       try
       {
+         LastWriteSucceeded = false;
+         if(!IsConnected)
+         {
+            return MugCommandResult.Failure("Mug is disconnected.");
+         }
+
          await _transport.WriteCharacteristicAsync(characteristicUuid, payload, cancellationToken);
          if(characteristicUuid == EmberUuids.LedColor)
          {
@@ -1224,6 +1343,8 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
             }
          }
 
+         long writeSequence = Interlocked.Increment(ref _operationSequence);
+         _characteristicWriteSequences[characteristicUuid] = writeSequence;
          ApplyCharacteristicPayload(characteristicUuid, payload);
          UpsertGattSnapshot(characteristicUuid, payload);
          LastWriteSucceeded = true;
@@ -1232,10 +1353,17 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
          _log.Info(successMessage);
          NotifyDerivedProperties();
          RefreshTrayStatus();
+         return MugCommandResult.Success(confirmedTargetCelsius);
       }
       catch(Exception ex) when(ex is not OperationCanceledException)
       {
+         LastWriteSucceeded = false;
          RecordError($"Failed to write {EmberUuids.GetCharacteristicName(characteristicUuid)}", ex);
+         return MugCommandResult.Failure(StatusMessage);
+      }
+      finally
+      {
+         _commandGate.Release();
       }
    }
 
@@ -1400,6 +1528,8 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
    private void OnTransportConnectionLost(object? sender, ConnectionLostEventArgs args)
    {
       string reason = args.Reason;
+      _connectionGeneration++;
+      _characteristicWriteSequences.Clear();
       _enduranceTracker.HandleDisconnect();
       LastWriteSucceeded = false;
       IsConnected = false;
@@ -1638,6 +1768,11 @@ public sealed partial class EmberMugController : ObservableObject, IAsyncDisposa
    /// <summary>Runs <see cref="MugAlertEvaluator"/> and emits any newly triggered user alerts.</summary>
    private void EvaluateAlerts()
    {
+      if(!_persistAlertState)
+      {
+         return;
+      }
+
       int warningCount = _settings.LowBatteryWarnings.Count;
       IReadOnlyList<MugAlert> alerts = _alertEvaluator.Evaluate(
          _settings,

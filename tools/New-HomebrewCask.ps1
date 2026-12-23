@@ -32,12 +32,14 @@ cask "perfectcup" do
   depends_on arch: :arm64
 
   app "PerfectCup.app"
+  binary "#{appdir}/PerfectCup.app/Contents/MacOS/perfectcup"
 
   uninstall quit: "com.kof22.PerfectCup"
 
   zap trash: [
     "~/Library/Application Support/PerfectCup",
     "~/Library/Caches/com.kof22.PerfectCup",
+    "~/Library/Containers/com.kof22.PerfectCup",
     "~/Library/Preferences/com.kof22.PerfectCup.plist",
     "~/Library/Saved Application State/com.kof22.PerfectCup.savedState",
   ]

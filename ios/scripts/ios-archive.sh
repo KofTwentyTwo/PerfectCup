@@ -5,10 +5,28 @@
 # Archive and export PerfectCup for iOS / iPadOS (TestFlight & App Store Connect).
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-VERSION="${1:-0.4.0}"
+RAW_VERSION="${1:-0.5.0}"
 BUILD_NUMBER="${2:-1}"
+
+# Apple App Store Connect requires CFBundleShortVersionString (MARKETING_VERSION) to be
+# strictly 1-3 period-separated non-negative integers (strip any SemVer prerelease suffix).
+MARKETING_VERSION="${RAW_VERSION%%-*}"
+if [[ ! "$MARKETING_VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+   printf 'Invalid Apple MARKETING_VERSION derived from "%s": "%s"\n' "$RAW_VERSION" "$MARKETING_VERSION" >&2
+   exit 1
+fi
+
+ICON_FILE="${REPO_ROOT}/ios/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
+if [[ -f "$ICON_FILE" ]] && command -v sips >/dev/null 2>&1; then
+   has_alpha="$(sips -g hasAlpha "$ICON_FILE" | awk '/hasAlpha:/ {print $2}')"
+   if [[ "$has_alpha" != "no" ]]; then
+      printf 'AppIcon-1024.png must be opaque (hasAlpha=%s). App Store Connect rejects transparent iOS app icons.\n' "$has_alpha" >&2
+      exit 1
+   fi
+fi
+
 OUT_DIR="${REPO_ROOT}/out/ios"
-ARCHIVE_PATH="${OUT_DIR}/PerfectCup-${VERSION}.xcarchive"
+ARCHIVE_PATH="${OUT_DIR}/PerfectCup-${RAW_VERSION}.xcarchive"
 EXPORT_DIR="${OUT_DIR}/export"
 
 mkdir -p "$OUT_DIR" "$EXPORT_DIR"
@@ -29,7 +47,7 @@ if [[ -n "${APPLE_TEAM_ID:-}" ]]; then
       -destination "generic/platform=iOS" \
       -archivePath "$ARCHIVE_PATH" \
       CODE_SIGNING_ALLOWED=NO \
-      MARKETING_VERSION="$VERSION" \
+      MARKETING_VERSION="$MARKETING_VERSION" \
       CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
       DEVELOPMENT_TEAM="$APPLE_TEAM_ID"
 
@@ -60,8 +78,15 @@ PLIST
       -exportOptionsPlist "$EXPORT_PLIST" \
       -exportPath "$EXPORT_DIR" \
       -allowProvisioningUpdates
-   if [[ -f "$EXPORT_DIR/PerfectCup.ipa" ]]; then
-      mv "$EXPORT_DIR/PerfectCup.ipa" "$EXPORT_DIR/PerfectCup-${VERSION}-ios.ipa"
+
+   if [[ "$DESTINATION" == "export" ]]; then
+      if [[ -f "$EXPORT_DIR/PerfectCup.ipa" ]]; then
+         mv "$EXPORT_DIR/PerfectCup.ipa" "$EXPORT_DIR/PerfectCup-${RAW_VERSION}-ios.ipa"
+      fi
+      if [[ ! -s "$EXPORT_DIR/PerfectCup-${RAW_VERSION}-ios.ipa" ]]; then
+         printf 'Expected signed IPA missing or empty in %s\n' "$EXPORT_DIR" >&2
+         exit 1
+      fi
    fi
    ls -la "$EXPORT_DIR"
 else
@@ -71,7 +96,7 @@ else
       -configuration Release \
       -destination "generic/platform=iOS" \
       -archivePath "$ARCHIVE_PATH" \
-      MARKETING_VERSION="$VERSION" \
+      MARKETING_VERSION="$MARKETING_VERSION" \
       CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
       CODE_SIGNING_ALLOWED=NO
    printf 'Built unsigned iOS archive (set APPLE_TEAM_ID for signed TestFlight export): %s\n' "$ARCHIVE_PATH"

@@ -100,4 +100,21 @@ public sealed class MugDashboardStateTests
       Assert.Contains("Drink temp unavailable", unavailable, StringComparison.Ordinal);
       Assert.Contains("Battery unavailable", unavailable, StringComparison.Ordinal);
    }
+
+
+
+   /// <summary>StepTargetCelsius advances by 1°F or 0.5°C per step and clamps to valid mug bounds.</summary>
+   [Fact]
+   public void StepTargetCelsius_StepsByUnitAndClampsBounds()
+   {
+      Assert.Equal(55.0, MugDashboardState.StepTargetCelsius(null, 0, EmberTemperatureUnit.Celsius));
+      Assert.Equal(55.0, MugDashboardState.StepTargetCelsius(0, 0, EmberTemperatureUnit.Fahrenheit));
+      Assert.Equal(58.06, MugDashboardState.StepTargetCelsius(57.5, 1, EmberTemperatureUnit.Fahrenheit));
+      Assert.Equal(60.28, MugDashboardState.StepTargetCelsius(57.5, 5, EmberTemperatureUnit.Fahrenheit));
+      Assert.Equal(56.94, MugDashboardState.StepTargetCelsius(57.5, -1, EmberTemperatureUnit.Fahrenheit));
+      Assert.Equal(58.0, MugDashboardState.StepTargetCelsius(57.5, 1, EmberTemperatureUnit.Celsius));
+      Assert.Equal(57.0, MugDashboardState.StepTargetCelsius(57.5, -1, EmberTemperatureUnit.Celsius));
+      Assert.Equal(TemperaturePreset.MaxCelsius, MugDashboardState.StepTargetCelsius(63.0, 5, EmberTemperatureUnit.Fahrenheit));
+      Assert.Equal(TemperaturePreset.MinCelsius, MugDashboardState.StepTargetCelsius(49.0, -5, EmberTemperatureUnit.Celsius));
+   }
 }

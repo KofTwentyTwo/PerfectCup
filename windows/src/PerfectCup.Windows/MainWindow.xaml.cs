@@ -39,13 +39,18 @@ public sealed partial class MainWindow : Window, IDisposable
    private readonly ToastNotifier _toastNotifier;
    private readonly DispatcherQueueTimer _pollTimer;
    private readonly List<(Guid Uuid, string Label)> _rawCharacteristicItems = BuildRawCharacteristicItems();
+   private readonly List<(TemperaturePreset Preset, Button Button)> _presetButtons = [];
    private TrayFlyoutWindow? _trayFlyout;
    private SimulatedEmberTransport? _simulatedTransport;
    private string _lastMugName = "";
    private bool _suppressTargetChange;
    private bool _savingTarget;
+   private bool _targetDraftDirty;
+   private long _targetDraftRevision;
+   private int _pendingRefresh;
    private (ulong Address, EmberTemperatureUnit Unit, double? Celsius)? _displayedTarget;
    private bool _allowClose;
+   private bool _closingWithTeardown;
    private bool _disposed;
 
 
@@ -168,17 +173,46 @@ public sealed partial class MainWindow : Window, IDisposable
       _pollTimer.Tick += async (_, _) => await OnPollTimerTickAsync();
       _pollTimer.Start();
 
-      AppWindow.Closing += (_, args) =>
+      AppWindow.Closing += (sender, args) =>
       {
          if(!_allowClose && _settings.CloseToTray)
          {
             args.Cancel = true;
             AppWindow.Hide();
             StatusText.Text = "Minimized to system tray. Click the tray icon for quick controls.";
+            return;
+         }
+
+         if(!_closingWithTeardown && !_disposed)
+         {
+            args.Cancel = true;
+            _closingWithTeardown = true;
+            _ = ShutdownAndCloseAsync();
          }
       };
 
       Closed += (_, _) => Dispose();
+   }
+
+
+
+   /// <summary>Performs bounded asynchronous BLE teardown before closing the window.</summary>
+   private async Task ShutdownAndCloseAsync()
+   {
+      _pollTimer.Stop();
+      _controller.PropertyChanged -= OnControllerPropertyChanged;
+      _connections.Changed -= OnConnectionsChanged;
+      try
+      {
+         await _connections.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+      }
+      catch(Exception ex)
+      {
+         App.Log.Warning($"Shutdown BLE cleanup warning: {ex.Message}");
+      }
+
+      _allowClose = true;
+      Close();
    }
 
 
@@ -278,6 +312,7 @@ public sealed partial class MainWindow : Window, IDisposable
    /// <summary>Brings the window back from the system tray and activates it.</summary>
    private void ShowAndFocusMainWindow()
    {
+      RefreshView();
       AppWindow.Show();
       Activate();
    }
@@ -347,7 +382,7 @@ public sealed partial class MainWindow : Window, IDisposable
 
 
 
-   /// <summary>Refreshes all UI controls whenever controller properties change.</summary>
+   /// <summary>Coalesces controller property notifications onto one UI frame and skips hidden renders.</summary>
    private void OnControllerPropertyChanged(object? sender, PropertyChangedEventArgs e)
    {
       if(e.PropertyName is nameof(EmberMugController.IsConnected) or nameof(EmberMugController.MugName))
@@ -355,14 +390,19 @@ public sealed partial class MainWindow : Window, IDisposable
          DispatcherQueue.TryEnqueue(RefreshMugSelector);
       }
 
-      if(DispatcherQueue.HasThreadAccess)
+      if(Interlocked.Exchange(ref _pendingRefresh, 1) != 0)
       {
-         RefreshView();
+         return;
       }
-      else
+
+      DispatcherQueue.TryEnqueue(() =>
       {
-         DispatcherQueue.TryEnqueue(RefreshView);
-      }
+         Interlocked.Exchange(ref _pendingRefresh, 0);
+         if(!_disposed && AppWindow.IsVisible)
+         {
+            RefreshView();
+         }
+      });
    }
 
 
@@ -440,11 +480,11 @@ public sealed partial class MainWindow : Window, IDisposable
       SimulateStepButton.IsEnabled = _controller.IsSimulated && connected;
 
       RefreshTargetEditor(connected);
-      HeaterOffButton.IsEnabled = HeaterMenuItem.IsEnabled = connected && !_savingTarget;
+      HeaterOffButton.IsEnabled = HeaterMenuItem.IsEnabled = connected;
 
       UnitCelsiusButton.IsChecked = _controller.TemperatureUnit == EmberTemperatureUnit.Celsius;
       UnitFahrenheitButton.IsChecked = _controller.TemperatureUnit == EmberTemperatureUnit.Fahrenheit;
-      UnitCelsiusButton.IsEnabled = UnitFahrenheitButton.IsEnabled = connected && !_savingTarget;
+      UnitCelsiusButton.IsEnabled = UnitFahrenheitButton.IsEnabled = connected;
 
       bool calibrationActive = _controller.GuidedCalibrationState is GuidedCalibrationState.WaitingForPrep or GuidedCalibrationState.Running;
       StartCalibrationButton.IsEnabled = connected && !calibrationActive;
@@ -488,20 +528,32 @@ public sealed partial class MainWindow : Window, IDisposable
 
 
 
-   /// <summary>Rebuilds the temperature preset buttons with explicit target temperatures.</summary>
+   /// <summary>Updates existing temperature preset buttons in place so telemetry ticks never destroy focus.</summary>
    private void RebuildPresetButtons()
    {
-      PresetsButtonRow.Children.Clear();
-      foreach(TemperaturePreset preset in _controller.Presets)
+      if(_presetButtons.Count != _controller.Presets.Count)
       {
-         var button = new Button
+         _presetButtons.Clear();
+         PresetsButtonRow.Children.Clear();
+         foreach(TemperaturePreset preset in _controller.Presets)
          {
-            Content = MugDashboardState.FormatPresetLabel(preset, _controller.TemperatureUnit),
-            IsEnabled = _controller.IsConnected,
-         };
-         TemperaturePreset captured = preset;
-         button.Click += async (_, _) => await _controller.ApplyPresetAsync(captured);
-         PresetsButtonRow.Children.Add(button);
+            var button = new Button();
+            TemperaturePreset captured = preset;
+            button.Click += async (_, _) => await _controller.ApplyPresetAsync(captured);
+            PresetsButtonRow.Children.Add(button);
+            _presetButtons.Add((preset, button));
+         }
+      }
+
+      foreach((TemperaturePreset preset, Button button) in _presetButtons)
+      {
+         string label = MugDashboardState.FormatPresetLabel(preset, _controller.TemperatureUnit);
+         if(!string.Equals(button.Content as string, label, StringComparison.Ordinal))
+         {
+            button.Content = label;
+         }
+
+         button.IsEnabled = _controller.IsConnected;
       }
    }
 
@@ -687,30 +739,44 @@ public sealed partial class MainWindow : Window, IDisposable
 
 
 
-   /// <summary>Only replace the draft when the mug, units or actual target change.</summary>
+   /// <summary>Only replace the draft when switching mugs or when no uncommitted user edit is dirty.</summary>
    private void RefreshTargetEditor(bool connected)
    {
       (ulong ConnectedAddress, EmberTemperatureUnit TemperatureUnit, double? TargetTempCelsius) state = (_controller.ConnectedAddress, _controller.TemperatureUnit, _controller.TargetTempCelsius);
       if(_displayedTarget != state)
       {
-         double? draft = _displayedTarget is { } previous && previous.Address == state.ConnectedAddress
-            && previous.Unit != state.TemperatureUnit && previous.Celsius == state.TargetTempCelsius
-            && ApplyTargetButton.IsEnabled
-            ? MugDashboardState.DisplayValueToTargetCelsius(TargetTempNumberBox.Value, previous.Unit)
-            : null;
+         bool sameMug = _displayedTarget is { } prev && prev.Address == state.ConnectedAddress;
+         bool unitChanged = sameMug && _displayedTarget!.Value.Unit != state.TemperatureUnit;
+         double? preservedDraft = null;
+         if(sameMug && _targetDraftDirty && double.IsFinite(TargetTempNumberBox.Value))
+         {
+            preservedDraft = MugDashboardState.DisplayValueToTargetCelsius(TargetTempNumberBox.Value, _displayedTarget!.Value.Unit);
+         }
+         else if(!sameMug)
+         {
+            _targetDraftDirty = false;
+         }
+
          _displayedTarget = state;
-         _suppressTargetChange = true;
-         (double min, double max, double step) = MugDashboardState.GetTargetRange(state.TemperatureUnit);
-         TargetTempNumberBox.Header = state.TemperatureUnit == EmberTemperatureUnit.Fahrenheit ? "Set target (°F)" : "Set target (°C)";
-         TargetTempNumberBox.Minimum = min;
-         TargetTempNumberBox.Maximum = max;
-         TargetTempNumberBox.SmallChange = step;
-         TargetTempNumberBox.Value = MugDashboardState.TargetToDisplayValue(draft ?? state.TargetTempCelsius, state.TemperatureUnit);
-         _suppressTargetChange = false;
-         TargetFeedback.Visibility = Visibility.Collapsed;
+         if(preservedDraft is null || unitChanged)
+         {
+            _suppressTargetChange = true;
+            (double min, double max, double step) = MugDashboardState.GetTargetRange(state.TemperatureUnit);
+            TargetTempNumberBox.Header = state.TemperatureUnit == EmberTemperatureUnit.Fahrenheit ? "Set target (°F)" : "Set target (°C)";
+            TargetTempNumberBox.Minimum = min;
+            TargetTempNumberBox.Maximum = max;
+            TargetTempNumberBox.SmallChange = step;
+            TargetTempNumberBox.Value = MugDashboardState.TargetToDisplayValue(preservedDraft ?? state.TargetTempCelsius, state.TemperatureUnit);
+            _suppressTargetChange = false;
+         }
+
+         if(!_savingTarget)
+         {
+            TargetFeedback.Visibility = Visibility.Collapsed;
+         }
       }
 
-      TargetTempNumberBox.IsEnabled = connected && !_savingTarget;
+      TargetTempNumberBox.IsEnabled = connected;
       UpdateApplyButton();
    }
 
@@ -727,11 +793,13 @@ public sealed partial class MainWindow : Window, IDisposable
 
 
 
-   /// <summary>Update the available action without sending a device command.</summary>
+   /// <summary>Marks the local draft dirty so an in-flight Apply or background poll never clobbers newer edits.</summary>
    private void TargetTempNumberBox_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
    {
       if(!_suppressTargetChange && ApplyTargetButton is not null)
       {
+         _targetDraftDirty = true;
+         _targetDraftRevision++;
          TargetFeedback.Visibility = Visibility.Collapsed;
          UpdateApplyButton();
       }
@@ -739,7 +807,7 @@ public sealed partial class MainWindow : Window, IDisposable
 
 
 
-   /// <summary>Apply the draft to the current mug and report the outcome inline.</summary>
+   /// <summary>Apply the draft to the current mug and report the per-operation outcome inline.</summary>
    private async void ApplyTarget_Click(object sender, RoutedEventArgs e)
    {
       if(!ApplyTargetButton.IsEnabled)
@@ -749,6 +817,7 @@ public sealed partial class MainWindow : Window, IDisposable
 
       EmberMugController mug = _controller;
       ulong address = mug.ConnectedAddress;
+      long submittedRevision = _targetDraftRevision;
       double celsius = MugDashboardState.DisplayValueToTargetCelsius(TargetTempNumberBox.Value, mug.TemperatureUnit);
       _savingTarget = true;
       RefreshControlStates(true);
@@ -756,10 +825,15 @@ public sealed partial class MainWindow : Window, IDisposable
       TargetFeedback.Visibility = Visibility.Visible;
       try
       {
-         await mug.SetTargetTemperatureCelsiusAsync(celsius);
+         MugCommandResult result = await mug.SetTargetTemperatureWithResultAsync(celsius);
          if(mug == _controller && mug.IsConnected && mug.ConnectedAddress == address)
          {
-            TargetFeedback.Text = mug.LastWriteSucceeded ? $"Target set to {mug.TargetTempDisplay}." : "Could not apply the target. Try again.";
+            if(result.Succeeded && _targetDraftRevision == submittedRevision)
+            {
+               _targetDraftDirty = false;
+            }
+
+            TargetFeedback.Text = result.Succeeded ? $"Target set to {mug.TargetTempDisplay}." : "Could not apply the target. Try again.";
             TargetFeedback.Visibility = Visibility.Visible;
          }
       }

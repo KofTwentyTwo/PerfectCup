@@ -6,26 +6,127 @@ import Foundation
 @preconcurrency import CoreBluetooth
 
 /// Real Apple CoreBluetooth implementation of `EmberBluetoothTransport` for macOS and iOS/iPadOS.
-/// Eliminates retain cycles and force-unwraps; exposes all Ember services and GATT characteristics safely.
+/// Enforces session-scoped delegate routing, serialized GATT operations, explicit timeouts,
+/// multi-service discovery validation, and safe Bluetooth state transitions.
 @MainActor
 public final class CoreBluetoothEmberTransport: NSObject, EmberBluetoothTransport {
+   public static let readinessTimeout: Duration = .seconds(4)
+   public static let connectTimeout: Duration = .seconds(15)
+   public static let discoveryTimeout: Duration = .seconds(10)
+   public static let gattOperationTimeout: Duration = .seconds(8)
+   public static let fallbackScanDelay: Duration = .seconds(3)
+
    public let isSimulated = false
    public private(set) var isScanning = false
    public private(set) var isConnected = false
    public let events: AsyncStream<EmberTransportEvent>
 
+   private final class OneShotWaiter<Value: Sendable>: @unchecked Sendable {
+      private let lock = NSLock()
+      private var continuation: CheckedContinuation<Value, Error>?
+      private var timeoutTask: Task<Void, Never>?
+
+      init(_ continuation: CheckedContinuation<Value, Error>) {
+         self.continuation = continuation
+      }
+
+      func setTimeoutTask(_ task: Task<Void, Never>) {
+         lock.lock()
+         if continuation == nil {
+            lock.unlock()
+            task.cancel()
+            return
+         }
+         timeoutTask = task
+         lock.unlock()
+      }
+
+      func resume(returning value: Value) {
+         let cont: CheckedContinuation<Value, Error>?
+         let timer: Task<Void, Never>?
+         lock.lock()
+         cont = continuation
+         continuation = nil
+         timer = timeoutTask
+         timeoutTask = nil
+         lock.unlock()
+         timer?.cancel()
+         cont?.resume(returning: value)
+      }
+
+      func resume(throwing error: Error) {
+         let cont: CheckedContinuation<Value, Error>?
+         let timer: Task<Void, Never>?
+         lock.lock()
+         cont = continuation
+         continuation = nil
+         timer = timeoutTask
+         timeoutTask = nil
+         lock.unlock()
+         timer?.cancel()
+         cont?.resume(throwing: error)
+      }
+   }
+
+   private final class ConnectionSession {
+      let generation: UInt64
+      let deviceId: String
+      let peripheral: CBPeripheral
+      var isConnected = false
+      var isInvalidated = false
+      var discoveredServiceUuids: [String] = []
+      var pendingCharacteristicServices: Set<String> = []
+      var characteristicsByUuid: [String: CBCharacteristic] = [:]
+      var serviceUuidByCharUuid: [String: String] = [:]
+      var subscribedCharacteristicUuids: Set<String> = []
+
+      var connectWaiter: OneShotWaiter<Void>?
+      var discoveryWaiter: OneShotWaiter<Void>?
+      var pendingReads: [String: [OneShotWaiter<Data?>]] = [:]
+      var pendingWrites: [String: [OneShotWaiter<Void>]] = [:]
+      var pendingNotify: [String: [OneShotWaiter<Void>]] = [:]
+
+      init(generation: UInt64, deviceId: String, peripheral: CBPeripheral) {
+         self.generation = generation
+         self.deviceId = deviceId
+         self.peripheral = peripheral
+      }
+
+      func failAllWaiters(with error: Error) {
+         connectWaiter?.resume(throwing: error)
+         connectWaiter = nil
+         discoveryWaiter?.resume(throwing: error)
+         discoveryWaiter = nil
+
+         let reads = pendingReads
+         pendingReads.removeAll()
+         for (_, list) in reads {
+            for waiter in list { waiter.resume(throwing: error) }
+         }
+
+         let writes = pendingWrites
+         pendingWrites.removeAll()
+         for (_, list) in writes {
+            for waiter in list { waiter.resume(throwing: error) }
+         }
+
+         let notifies = pendingNotify
+         pendingNotify.removeAll()
+         for (_, list) in notifies {
+            for waiter in list { waiter.resume(throwing: error) }
+         }
+      }
+   }
+
    private let continuation: AsyncStream<EmberTransportEvent>.Continuation
    private var centralManager: CBCentralManager?
    private var peripheralsById: [String: CBPeripheral] = [:]
    private var discoveredById: [String: DiscoveredMug] = [:]
-   private var activePeripheral: CBPeripheral?
-   private var characteristicsByUuid: [String: CBCharacteristic] = [:]
-   private var serviceUuidByCharUuid: [String: String] = [:]
-
-   private var connectContinuation: CheckedContinuation<Void, Error>?
-   private var discoveryContinuation: CheckedContinuation<Void, Error>?
-   private var pendingReads: [String: CheckedContinuation<Data?, Error>] = [:]
-   private var pendingWrites: [String: CheckedContinuation<Void, Error>] = [:]
+   private var sessionGeneration: UInt64 = 0
+   private var activeSession: ConnectionSession?
+   private var readinessWaiters: [OneShotWaiter<Void>] = []
+   private var fallbackScanTask: Task<Void, Never>?
+   private var gattTailTask: Task<Void, Never>?
 
    public override init() {
       var capturedContinuation: AsyncStream<EmberTransportEvent>.Continuation!
@@ -37,6 +138,7 @@ public final class CoreBluetoothEmberTransport: NSObject, EmberBluetoothTranspor
    }
 
    deinit {
+      fallbackScanTask?.cancel()
       continuation.finish()
    }
 
@@ -47,6 +149,26 @@ public final class CoreBluetoothEmberTransport: NSObject, EmberBluetoothTranspor
       let manager = CBCentralManager(delegate: self, queue: .main)
       self.centralManager = manager
       return manager
+   }
+
+   private func ensureBluetoothPoweredOn() async throws -> CBCentralManager {
+      let manager = ensureCentralManager()
+      switch manager.state {
+      case .poweredOn:
+         return manager
+      case .unknown, .resetting:
+         try await awaitWithTimeout(Self.readinessTimeout, label: "Bluetooth initialization") { waiter in
+            self.readinessWaiters.append(waiter)
+         } onCancel: { waiter in
+            self.readinessWaiters.removeAll { $0 === waiter }
+         }
+         guard manager.state == .poweredOn else {
+            throw EmberTransportError.bluetoothUnavailable(Self.describeState(manager.state))
+         }
+         return manager
+      default:
+         throw EmberTransportError.bluetoothUnavailable(Self.describeState(manager.state))
+      }
    }
 
    public func knownDevices() async -> [DiscoveredMug] {
@@ -61,6 +183,9 @@ public final class CoreBluetoothEmberTransport: NSObject, EmberBluetoothTranspor
          peripheralsById[id] = peripheral
          if discoveredById[id] == nil {
             let name = peripheral.name ?? "Ember Mug"
+            // Never pass EmberUuids.allServices into decodeModelInfo (that includes travelMugService
+            // and misclassifies every ceramic mug as a Travel Mug). Keep model unknown until real
+            // advertisement metadata or discovered GATT services confirm it.
             discoveredById[id] = DiscoveredMug(
                id: id,
                localName: name,
@@ -69,10 +194,10 @@ public final class CoreBluetoothEmberTransport: NSObject, EmberBluetoothTranspor
                modelInfo: EmberProtocolCodec.decodeModelInfo(
                   companyId: nil,
                   manufacturerData: Data(),
-                  serviceUuids: EmberUuids.allServices,
+                  serviceUuids: [],
                   localName: name
                ),
-               serviceUuids: EmberUuids.allServices,
+               serviceUuids: [],
                manufacturerCompanyId: nil,
                manufacturerDataHex: "",
                lastSeenUtc: Date()
@@ -83,26 +208,39 @@ public final class CoreBluetoothEmberTransport: NSObject, EmberBluetoothTranspor
    }
 
    public func startScanning() async throws {
-      let manager = ensureCentralManager()
-      guard manager.state == .poweredOn else {
-         let description = Self.describeState(manager.state)
-         throw EmberTransportError.bluetoothUnavailable(description)
-      }
+      let manager = try await ensureBluetoothPoweredOn()
+      fallbackScanTask?.cancel()
       let services = EmberUuids.allServices.map { CBUUID(string: $0) }
       manager.scanForPeripherals(withServices: services, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
       isScanning = true
+
+      // Bounded foreground fallback for Ember firmware variants that omit service UUIDs in scan packets
+      // (filtered strictly to Ember company ID 0x03C1, testing ID 0xFFFF, or "Ember" local name prefix).
+      let countAtStart = discoveredById.count
+      fallbackScanTask = Task { [weak self] in
+         do {
+            try await Task.sleep(for: Self.fallbackScanDelay)
+         } catch {
+            return
+         }
+         guard let self, !Task.isCancelled, self.isScanning else { return }
+         guard self.discoveredById.count == countAtStart, let activeManager = self.centralManager, activeManager.state == .poweredOn else {
+            return
+         }
+         activeManager.stopScan()
+         activeManager.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+      }
    }
 
    public func stopScanning() async {
+      fallbackScanTask?.cancel()
+      fallbackScanTask = nil
       centralManager?.stopScan()
       isScanning = false
    }
 
    public func connect(deviceId: String) async throws {
-      let manager = ensureCentralManager()
-      guard manager.state == .poweredOn else {
-         throw EmberTransportError.bluetoothUnavailable(Self.describeState(manager.state))
-      }
+      let manager = try await ensureBluetoothPoweredOn()
 
       var peripheral = peripheralsById[deviceId]
       if peripheral == nil, let uuid = UUID(uuidString: deviceId) {
@@ -117,56 +255,112 @@ public final class CoreBluetoothEmberTransport: NSObject, EmberBluetoothTranspor
       }
 
       if isScanning {
-         manager.stopScan()
-         isScanning = false
+         await stopScanning()
       }
 
-      characteristicsByUuid.removeAll()
-      serviceUuidByCharUuid.removeAll()
+      invalidateActiveSession(cancelPeripheral: true, error: EmberTransportError.notConnected)
+
+      sessionGeneration &+= 1
+      let session = ConnectionSession(generation: sessionGeneration, deviceId: deviceId, peripheral: target)
+      activeSession = session
       target.delegate = self
 
-      try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-         self.connectContinuation = cont
-         manager.connect(target, options: nil)
-      }
+      do {
+         try await awaitWithTimeout(Self.connectTimeout, label: "connect to \(deviceId)") { waiter in
+            session.connectWaiter = waiter
+            manager.connect(target, options: nil)
+         } onCancel: { waiter in
+            if session.connectWaiter === waiter {
+               session.connectWaiter = nil
+            }
+            manager.cancelPeripheralConnection(target)
+         }
 
-      activePeripheral = target
-      isConnected = true
+         guard activeSession === session, !session.isInvalidated else {
+            throw EmberTransportError.notConnected
+         }
 
-      let emberServices = EmberUuids.allServices.map { CBUUID(string: $0) }
-      try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-         self.discoveryContinuation = cont
-         target.discoverServices(emberServices)
-      }
+         session.isConnected = true
+         isConnected = true
 
-      if let pushChar = characteristicsByUuid[EmberUuids.pushEvent] {
-         target.setNotifyValue(true, for: pushChar)
+         let emberServices = EmberUuids.allServices.map { CBUUID(string: $0) }
+         try await awaitWithTimeout(Self.discoveryTimeout, label: "GATT service discovery") { waiter in
+            session.discoveryWaiter = waiter
+            target.discoverServices(emberServices)
+         } onCancel: { waiter in
+            if session.discoveryWaiter === waiter {
+               session.discoveryWaiter = nil
+            }
+         }
+
+         guard activeSession === session, !session.isInvalidated else {
+            throw EmberTransportError.notConnected
+         }
+
+         let hasTemperatureChar = session.characteristicsByUuid[EmberUuids.currentTemperature] != nil
+            || session.characteristicsByUuid[EmberUuids.targetTemperature] != nil
+         guard hasTemperatureChar else {
+            throw EmberTransportError.operationFailed("Ember service discovered, but required temperature characteristics were missing.")
+         }
+
+         if let existing = discoveredById[deviceId], existing.serviceUuids.isEmpty, !session.discoveredServiceUuids.isEmpty {
+            let updatedModel = EmberProtocolCodec.decodeModelInfo(
+               companyId: existing.manufacturerCompanyId,
+               manufacturerData: EmberProtocolCodec.parseHexBytes(existing.manufacturerDataHex) ?? Data(),
+               serviceUuids: session.discoveredServiceUuids,
+               localName: existing.localName
+            )
+            discoveredById[deviceId] = DiscoveredMug(
+               id: existing.id,
+               localName: existing.localName,
+               rssi: existing.rssi,
+               isPaired: true,
+               modelInfo: updatedModel,
+               serviceUuids: session.discoveredServiceUuids,
+               manufacturerCompanyId: existing.manufacturerCompanyId,
+               manufacturerDataHex: existing.manufacturerDataHex,
+               lastSeenUtc: Date()
+            )
+         }
+
+         if let pushChar = session.characteristicsByUuid[EmberUuids.pushEvent],
+            pushChar.properties.contains(.notify) || pushChar.properties.contains(.indicate)
+         {
+            _ = try? await setNotifyValue(true, for: pushChar, in: session)
+         }
+      } catch {
+         if activeSession === session {
+            invalidateActiveSession(cancelPeripheral: true, error: error)
+         } else {
+            manager.cancelPeripheralConnection(target)
+         }
+         throw error
       }
    }
 
    public func disconnect() async {
-      if let peripheral = activePeripheral {
-         centralManager?.cancelPeripheralConnection(peripheral)
-      }
-      activePeripheral = nil
-      isConnected = false
-      characteristicsByUuid.removeAll()
-      serviceUuidByCharUuid.removeAll()
-      failPendingOperations(with: EmberTransportError.notConnected)
+      invalidateActiveSession(cancelPeripheral: true, error: EmberTransportError.notConnected)
    }
 
    public func readAllCharacteristics() async throws -> [GattCharacteristicSnapshot] {
-      guard isConnected, activePeripheral != nil else {
+      guard let session = activeSession, isConnected, !session.isInvalidated else {
          throw EmberTransportError.notConnected
       }
 
       let now = Date()
-      let orderedUuids = characteristicsByUuid.keys.sorted()
+      let orderedUuids = session.characteristicsByUuid.keys.sorted()
       var rawByUuid: [String: Data] = [:]
       var errorByUuid: [String: String] = [:]
 
       for uuid in orderedUuids {
-         guard let char = characteristicsByUuid[uuid], char.properties.contains(.read) else {
+         guard activeSession === session, !session.isInvalidated else {
+            throw EmberTransportError.notConnected
+         }
+         guard let char = session.characteristicsByUuid[uuid], char.properties.contains(.read) else {
+            continue
+         }
+         // Push Event is notification-driven; skip polling it when subscribed so we don't clear/race notifications.
+         if uuid == EmberUuids.pushEvent && session.subscribedCharacteristicUuids.contains(uuid) {
             continue
          }
          do {
@@ -180,15 +374,15 @@ public final class CoreBluetoothEmberTransport: NSObject, EmberBluetoothTranspor
 
       let unit = rawByUuid[EmberUuids.temperatureUnit].flatMap(EmberProtocolCodec.decodeTemperatureUnit) ?? .celsius
       return orderedUuids.map { uuid in
-         let char = characteristicsByUuid[uuid]
+         let char = session.characteristicsByUuid[uuid]
          let data = rawByUuid[uuid] ?? Data()
          return GattCharacteristicSnapshot(
-            serviceUuid: serviceUuidByCharUuid[uuid] ?? EmberUuids.standardService,
+            serviceUuid: session.serviceUuidByCharUuid[uuid] ?? EmberUuids.standardService,
             characteristicUuid: uuid,
             name: EmberUuids.characteristicName(for: uuid),
             propertiesLabel: char.map(Self.formatProperties) ?? "",
             rawBytes: data,
-            hexValue: EmberProtocolCodec.formatHex(data),
+            hexValue: EmberUuids.isSensitive(uuid) ? "[REDACTED]" : EmberProtocolCodec.formatHex(data),
             decodedValue: EmberProtocolCodec.describeCharacteristicValue(uuid: uuid, data: data, unit: unit),
             readError: errorByUuid[uuid],
             updatedUtc: now
@@ -197,53 +391,170 @@ public final class CoreBluetoothEmberTransport: NSObject, EmberBluetoothTranspor
    }
 
    public func readCharacteristic(uuid: String) async throws -> Data? {
-      guard isConnected, let peripheral = activePeripheral else {
-         throw EmberTransportError.notConnected
-      }
-      let key = uuid.lowercased()
-      guard let characteristic = characteristicsByUuid[key] else {
-         return nil
-      }
-      return try await withCheckedThrowingContinuation { cont in
-         pendingReads[key] = cont
-         peripheral.readValue(for: characteristic)
+      try await enqueueGattOperation {
+         guard let session = self.activeSession, self.isConnected, !session.isInvalidated else {
+            throw EmberTransportError.notConnected
+         }
+         let key = uuid.lowercased()
+         guard let characteristic = session.characteristicsByUuid[key] else {
+            return nil
+         }
+         guard characteristic.properties.contains(.read) else {
+            throw EmberTransportError.unsupportedOperation("Characteristic \(EmberUuids.characteristicName(for: key)) is not readable.")
+         }
+
+         return try await self.awaitWithTimeout(Self.gattOperationTimeout, label: "read \(EmberUuids.characteristicName(for: key))") { waiter in
+            let shouldIssueRead = (session.pendingReads[key]?.isEmpty ?? true)
+            session.pendingReads[key, default: []].append(waiter)
+            if shouldIssueRead {
+               session.peripheral.readValue(for: characteristic)
+            }
+         } onCancel: { waiter in
+            session.pendingReads[key]?.removeAll { $0 === waiter }
+            if session.pendingReads[key]?.isEmpty == true {
+               session.pendingReads.removeValue(forKey: key)
+            }
+         }
       }
    }
 
    public func writeCharacteristic(uuid: String, payload: Data) async throws {
-      guard isConnected, let peripheral = activePeripheral else {
-         throw EmberTransportError.notConnected
-      }
-      let key = uuid.lowercased()
-      guard let characteristic = characteristicsByUuid[key] else {
-         throw EmberTransportError.characteristicNotFound(uuid)
-      }
-      let writeType: CBCharacteristicWriteType = characteristic.properties.contains(.write) ? .withResponse : .withoutResponse
-      if writeType == .withoutResponse {
-         peripheral.writeValue(payload, for: characteristic, type: .withoutResponse)
-         return
-      }
-      try await withCheckedThrowingContinuation { cont in
-         pendingWrites[key] = cont
-         peripheral.writeValue(payload, for: characteristic, type: .withResponse)
+      try await enqueueGattOperation {
+         guard let session = self.activeSession, self.isConnected, !session.isInvalidated else {
+            throw EmberTransportError.notConnected
+         }
+         let key = uuid.lowercased()
+         guard let characteristic = session.characteristicsByUuid[key] else {
+            throw EmberTransportError.characteristicNotFound(uuid)
+         }
+
+         let supportsWithResponse = characteristic.properties.contains(.write)
+         let supportsWithoutResponse = characteristic.properties.contains(.writeWithoutResponse)
+         guard supportsWithResponse || supportsWithoutResponse else {
+            throw EmberTransportError.unsupportedOperation("Characteristic \(EmberUuids.characteristicName(for: key)) is not writable.")
+         }
+
+         if supportsWithResponse {
+            try await self.awaitWithTimeout(Self.gattOperationTimeout, label: "write \(EmberUuids.characteristicName(for: key))") { waiter in
+               session.pendingWrites[key, default: []].append(waiter)
+               session.peripheral.writeValue(payload, for: characteristic, type: .withResponse)
+            } onCancel: { waiter in
+               session.pendingWrites[key]?.removeAll { $0 === waiter }
+               if session.pendingWrites[key]?.isEmpty == true {
+                  session.pendingWrites.removeValue(forKey: key)
+               }
+            }
+         } else {
+            session.peripheral.writeValue(payload, for: characteristic, type: .withoutResponse)
+         }
       }
    }
 
-   private func failPendingOperations(with error: Error) {
-      connectContinuation?.resume(throwing: error)
-      connectContinuation = nil
-      discoveryContinuation?.resume(throwing: error)
-      discoveryContinuation = nil
-      let reads = pendingReads
-      pendingReads.removeAll()
-      for (_, cont) in reads {
-         cont.resume(throwing: error)
+   private func setNotifyValue(_ enabled: Bool, for characteristic: CBCharacteristic, in session: ConnectionSession) async throws {
+      let key = characteristic.uuid.uuidString.lowercased()
+      try await awaitWithTimeout(Self.gattOperationTimeout, label: "notify \(EmberUuids.characteristicName(for: key))") { waiter in
+         session.pendingNotify[key, default: []].append(waiter)
+         session.peripheral.setNotifyValue(enabled, for: characteristic)
+      } onCancel: { waiter in
+         session.pendingNotify[key]?.removeAll { $0 === waiter }
+         if session.pendingNotify[key]?.isEmpty == true {
+            session.pendingNotify.removeValue(forKey: key)
+         }
       }
-      let writes = pendingWrites
-      pendingWrites.removeAll()
-      for (_, cont) in writes {
-         cont.resume(throwing: error)
+   }
+
+   private func enqueueGattOperation<T: Sendable>(_ operation: @escaping @MainActor () async throws -> T) async throws -> T {
+      let previous = gattTailTask
+      let task = Task<T, Error> { @MainActor in
+         if let previous {
+            await previous.value
+         }
+         try Task.checkCancellation()
+         return try await operation()
       }
+      gattTailTask = Task<Void, Never> { @MainActor in
+         _ = try? await task.value
+      }
+      return try await task.value
+   }
+
+   private func awaitWithTimeout<Value: Sendable>(
+      _ duration: Duration,
+      label: String,
+      register: @MainActor (OneShotWaiter<Value>) -> Void,
+      onCancel: @MainActor @escaping (OneShotWaiter<Value>) -> Void
+   ) async throws -> Value {
+      let waiterBox = WaiterRef<Value>()
+      return try await withTaskCancellationHandler {
+         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Value, Error>) in
+            let waiter = OneShotWaiter(cont)
+            waiterBox.set(waiter)
+            let timer = Task { [weak self] in
+               do {
+                  try await Task.sleep(for: duration)
+               } catch {
+                  return
+               }
+               await MainActor.run {
+                  guard self != nil else { return }
+                  onCancel(waiter)
+                  waiter.resume(throwing: EmberTransportError.operationTimedOut(label))
+               }
+            }
+            waiter.setTimeoutTask(timer)
+            register(waiter)
+         }
+      } onCancel: {
+         Task { @MainActor in
+            if let waiter = waiterBox.get() {
+               onCancel(waiter)
+               waiter.resume(throwing: CancellationError())
+            }
+         }
+      }
+   }
+
+   private final class WaiterRef<Value: Sendable>: @unchecked Sendable {
+      private let lock = NSLock()
+      private var waiter: OneShotWaiter<Value>?
+
+      func set(_ waiter: OneShotWaiter<Value>) {
+         lock.lock()
+         self.waiter = waiter
+         lock.unlock()
+      }
+
+      func get() -> OneShotWaiter<Value>? {
+         lock.lock()
+         let value = waiter
+         lock.unlock()
+         return value
+      }
+   }
+
+   private func invalidateActiveSession(cancelPeripheral: Bool, error: Error) {
+      guard let session = activeSession else {
+         isConnected = false
+         return
+      }
+      session.isInvalidated = true
+      session.isConnected = false
+      activeSession = nil
+      isConnected = false
+      session.peripheral.delegate = nil
+      if cancelPeripheral {
+         centralManager?.cancelPeripheralConnection(session.peripheral)
+      }
+      session.failAllWaiters(with: error)
+   }
+
+   private func isCurrentSessionPeripheral(_ peripheral: CBPeripheral) -> ConnectionSession? {
+      guard let session = activeSession, !session.isInvalidated,
+            session.peripheral.identifier == peripheral.identifier
+      else {
+         return nil
+      }
+      return session
    }
 
    private static func describeState(_ state: CBManagerState) -> String {
@@ -268,6 +579,25 @@ public final class CoreBluetoothEmberTransport: NSObject, EmberBluetoothTranspor
       if characteristic.properties.contains(.indicate) { labels.append("Indicate") }
       return labels.joined(separator: ", ")
    }
+
+   private static func looksLikeEmberDevice(
+      advertisedServices: [String],
+      companyId: UInt16?,
+      localName: String?
+   ) -> Bool {
+      if advertisedServices.contains(where: EmberUuids.isEmberService) {
+         return true
+      }
+      if companyId == EmberUuids.emberCompanyId || companyId == EmberUuids.testingCompanyId {
+         return true
+      }
+      if let name = localName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+         name.hasPrefix("ember")
+      {
+         return true
+      }
+      return false
+   }
 }
 
 extension CoreBluetoothEmberTransport: @preconcurrency CBCentralManagerDelegate {
@@ -275,9 +605,33 @@ extension CoreBluetoothEmberTransport: @preconcurrency CBCentralManagerDelegate 
       let available = central.state == .poweredOn
       let description = Self.describeState(central.state)
       continuation.yield(.bluetoothStateChanged(isAvailable: available, description: description))
-      if !available && isScanning {
-         isScanning = false
-         continuation.yield(.scanStopped(reason: description, isError: true))
+
+      if available {
+         let waiters = readinessWaiters
+         readinessWaiters.removeAll()
+         for waiter in waiters { waiter.resume(returning: ()) }
+         return
+      }
+
+      if central.state != .unknown && central.state != .resetting {
+         let err = EmberTransportError.bluetoothUnavailable(description)
+         let waiters = readinessWaiters
+         readinessWaiters.removeAll()
+         for waiter in waiters { waiter.resume(throwing: err) }
+
+         if isScanning {
+            fallbackScanTask?.cancel()
+            fallbackScanTask = nil
+            isScanning = false
+            continuation.yield(.scanStopped(reason: description, isError: true))
+         }
+         if activeSession != nil {
+            let wasConnected = isConnected
+            invalidateActiveSession(cancelPeripheral: false, error: err)
+            if wasConnected {
+               continuation.yield(.connectionLost(reason: description))
+            }
+         }
       }
    }
 
@@ -287,14 +641,10 @@ extension CoreBluetoothEmberTransport: @preconcurrency CBCentralManagerDelegate 
       advertisementData: [String: Any],
       rssi RSSI: NSNumber
    ) {
-      let id = peripheral.identifier.uuidString
-      peripheralsById[id] = peripheral
-
       let advertisedServices = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? [])
          .map { $0.uuidString.lowercased() }
-      let localName = (advertisementData[CBAdvertisementDataLocalNameKey] as? String)
-         ?? peripheral.name
-         ?? "Ember Mug"
+      let advertisedName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
+      let rawName = advertisedName ?? peripheral.name
 
       var companyId: UInt16?
       var manufacturerPayload = Data()
@@ -305,6 +655,18 @@ extension CoreBluetoothEmberTransport: @preconcurrency CBCentralManagerDelegate 
             manufacturerPayload = Data(bytes[2...])
          }
       }
+
+      guard Self.looksLikeEmberDevice(
+         advertisedServices: advertisedServices,
+         companyId: companyId,
+         localName: rawName
+      ) else {
+         return
+      }
+
+      let id = peripheral.identifier.uuidString
+      peripheralsById[id] = peripheral
+      let localName = rawName ?? "Ember Mug"
 
       let modelInfo = EmberProtocolCodec.decodeModelInfo(
          companyId: companyId,
@@ -317,7 +679,7 @@ extension CoreBluetoothEmberTransport: @preconcurrency CBCentralManagerDelegate 
          id: id,
          localName: localName,
          rssi: RSSI.intValue,
-         isPaired: false,
+         isPaired: discoveredById[id]?.isPaired ?? false,
          modelInfo: modelInfo,
          serviceUuids: advertisedServices,
          manufacturerCompanyId: companyId,
@@ -329,24 +691,26 @@ extension CoreBluetoothEmberTransport: @preconcurrency CBCentralManagerDelegate 
    }
 
    public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-      connectContinuation?.resume()
-      connectContinuation = nil
+      guard let session = isCurrentSessionPeripheral(peripheral) else {
+         central.cancelPeripheralConnection(peripheral)
+         return
+      }
+      session.connectWaiter?.resume(returning: ())
+      session.connectWaiter = nil
    }
 
    public func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+      guard let session = isCurrentSessionPeripheral(peripheral) else { return }
       let err = error ?? EmberTransportError.operationFailed("Connection failed.")
-      connectContinuation?.resume(throwing: err)
-      connectContinuation = nil
+      session.connectWaiter?.resume(throwing: err)
+      session.connectWaiter = nil
    }
 
    public func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-      let wasConnected = isConnected
-      isConnected = false
-      activePeripheral = nil
-      characteristicsByUuid.removeAll()
-      serviceUuidByCharUuid.removeAll()
+      guard let session = isCurrentSessionPeripheral(peripheral) else { return }
+      let wasConnected = session.isConnected
       let reason = error?.localizedDescription ?? "Disconnected by peripheral."
-      failPendingOperations(with: EmberTransportError.operationFailed(reason))
+      invalidateActiveSession(cancelPeripheral: false, error: EmberTransportError.operationFailed(reason))
       if wasConnected {
          continuation.yield(.connectionLost(reason: reason))
       }
@@ -355,45 +719,73 @@ extension CoreBluetoothEmberTransport: @preconcurrency CBCentralManagerDelegate 
 
 extension CoreBluetoothEmberTransport: @preconcurrency CBPeripheralDelegate {
    public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+      guard let session = isCurrentSessionPeripheral(peripheral) else { return }
       if let error {
-         discoveryContinuation?.resume(throwing: error)
-         discoveryContinuation = nil
+         session.discoveryWaiter?.resume(throwing: error)
+         session.discoveryWaiter = nil
          return
       }
       let emberServices = (peripheral.services ?? []).filter { EmberUuids.isEmberService($0.uuid.uuidString) }
       guard !emberServices.isEmpty else {
-         discoveryContinuation?.resume(throwing: EmberTransportError.operationFailed("No Ember GATT service discovered."))
-         discoveryContinuation = nil
+         session.discoveryWaiter?.resume(throwing: EmberTransportError.operationFailed("No Ember GATT service discovered."))
+         session.discoveryWaiter = nil
          return
       }
+      session.discoveredServiceUuids = emberServices.map { $0.uuid.uuidString.lowercased() }
+      session.pendingCharacteristicServices = Set(session.discoveredServiceUuids)
       for service in emberServices {
          peripheral.discoverCharacteristics(nil, for: service)
       }
    }
 
    public func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+      guard let session = isCurrentSessionPeripheral(peripheral) else { return }
       if let error {
-         discoveryContinuation?.resume(throwing: error)
-         discoveryContinuation = nil
+         session.discoveryWaiter?.resume(throwing: error)
+         session.discoveryWaiter = nil
          return
       }
       let serviceUuid = service.uuid.uuidString.lowercased()
       for characteristic in service.characteristics ?? [] {
          let uuid = characteristic.uuid.uuidString.lowercased()
-         characteristicsByUuid[uuid] = characteristic
-         serviceUuidByCharUuid[uuid] = serviceUuid
+         session.characteristicsByUuid[uuid] = characteristic
+         session.serviceUuidByCharUuid[uuid] = serviceUuid
       }
-      discoveryContinuation?.resume()
-      discoveryContinuation = nil
+      session.pendingCharacteristicServices.remove(serviceUuid)
+      if session.pendingCharacteristicServices.isEmpty {
+         session.discoveryWaiter?.resume(returning: ())
+         session.discoveryWaiter = nil
+      }
+   }
+
+   public func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+      guard let session = isCurrentSessionPeripheral(peripheral) else { return }
+      let key = characteristic.uuid.uuidString.lowercased()
+      if error == nil && characteristic.isNotifying {
+         session.subscribedCharacteristicUuids.insert(key)
+      } else {
+         session.subscribedCharacteristicUuids.remove(key)
+      }
+      let waiters = session.pendingNotify.removeValue(forKey: key) ?? []
+      for waiter in waiters {
+         if let error {
+            waiter.resume(throwing: error)
+         } else {
+            waiter.resume(returning: ())
+         }
+      }
    }
 
    public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+      guard let session = isCurrentSessionPeripheral(peripheral) else { return }
       let key = characteristic.uuid.uuidString.lowercased()
-      if let cont = pendingReads.removeValue(forKey: key) {
-         if let error {
-            cont.resume(throwing: error)
-         } else {
-            cont.resume(returning: characteristic.value)
+      if let waiters = session.pendingReads.removeValue(forKey: key), !waiters.isEmpty {
+         for waiter in waiters {
+            if let error {
+               waiter.resume(throwing: error)
+            } else {
+               waiter.resume(returning: characteristic.value)
+            }
          }
          return
       }
@@ -403,12 +795,19 @@ extension CoreBluetoothEmberTransport: @preconcurrency CBPeripheralDelegate {
    }
 
    public func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+      guard let session = isCurrentSessionPeripheral(peripheral) else { return }
       let key = characteristic.uuid.uuidString.lowercased()
-      if let cont = pendingWrites.removeValue(forKey: key) {
-         if let error {
-            cont.resume(throwing: error)
+      if var waiters = session.pendingWrites[key], !waiters.isEmpty {
+         let waiter = waiters.removeFirst()
+         if waiters.isEmpty {
+            session.pendingWrites.removeValue(forKey: key)
          } else {
-            cont.resume()
+            session.pendingWrites[key] = waiters
+         }
+         if let error {
+            waiter.resume(throwing: error)
+         } else {
+            waiter.resume(returning: ())
          }
       }
    }
