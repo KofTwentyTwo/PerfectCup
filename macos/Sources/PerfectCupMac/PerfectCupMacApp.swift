@@ -158,7 +158,7 @@ struct MacAboutView: View {
             .foregroundStyle(.secondary)
             .multilineTextAlignment(.center)
             .frame(maxWidth: 420)
-         Text("Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.5.1-dev")")
+         Text("Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0-dev")")
             .font(.caption.monospaced())
             .foregroundStyle(.secondary)
          Link("Project Home (git.kof22.com)", destination: URL(string: "https://git.kof22.com/KofTwentyTwo/PerfectCup")!)

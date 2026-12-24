@@ -68,7 +68,7 @@ inspect() {
 case "${1:-}" in
    build)
       [[ $(uname -m) == arm64 ]] || fail "Build on Apple silicon"
-      VERSION="${2:-0.5.1}"
+      VERSION="${2:-1.0.0}"
       if [[ "${REQUIRE_DEVELOPER_ID:-0}" == "1" && -z "${DEVELOPER_ID_APPLICATION:-}" ]]; then
          fail "REQUIRE_DEVELOPER_ID=1 is set, but DEVELOPER_ID_APPLICATION is empty."
       fi
