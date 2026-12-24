@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -12,6 +13,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Windows.Graphics;
 using Windows.System;
 using WinRT.Interop;
@@ -19,12 +21,13 @@ using WinRT.Interop;
 
 namespace PerfectCup.Windows.Tray;
 
-/// <summary>Quick adjustments for the active mug, scoped to the lifetime of that session.</summary>
+/// <summary>Quick adjustments and fast device switching for the monitored mug.</summary>
 public sealed partial class TrayFlyoutWindow : Window
 {
    private const int LogicalWidth = 352;
-   private readonly EmberMugController _controller;
-   private readonly TargetAdjustmentCoordinator _coordinator;
+   private readonly MugConnections _connections;
+   private EmberMugController _controller;
+   private TargetAdjustmentCoordinator _coordinator;
    private readonly Action _openHome;
    private readonly Action _openSettings;
    private readonly Action _openDevices;
@@ -33,32 +36,41 @@ public sealed partial class TrayFlyoutWindow : Window
    private bool _refreshing;
    private bool _syncingSession;
    private bool _committingUnit;
+   private bool _deviceSwitcherOpen;
+   private ulong? _switchingAddress;
+   private string _deviceListSignature = "";
    private EmberTemperatureUnit? _pendingUnit;
    private string? _unitError;
+   private string? _switchError;
    private int _pendingRefresh;
    private PointInt32 _anchor;
    private RectInt32 _workArea;
 
 
 
-   /// <summary>Constructs the panel once so telemetry never replaces focused controls.</summary>
-   public TrayFlyoutWindow(EmberMugController controller, Action openHome, Action openSettings, Action openDevices)
+   /// <summary>Constructs the panel once so telemetry and device switches never destroy focused controls.</summary>
+   public TrayFlyoutWindow(MugConnections connections, Action openHome, Action openSettings, Action openDevices)
    {
-      _controller = controller ?? throw new ArgumentNullException(nameof(controller));
+      _connections = connections ?? throw new ArgumentNullException(nameof(connections));
       _openHome = openHome ?? throw new ArgumentNullException(nameof(openHome));
       _openSettings = openSettings ?? throw new ArgumentNullException(nameof(openSettings));
       _openDevices = openDevices ?? throw new ArgumentNullException(nameof(openDevices));
+      _controller = _connections.Active;
+      _coordinator = _controller.CreateTargetCoordinator();
       InitializeComponent();
 
-      _coordinator = _controller.CreateTargetCoordinator();
-      _coordinator.StateChanged += (_, _) =>
-      {
-         if(!_syncingSession)
-         {
-            ScheduleRefresh();
-         }
-      };
+      BindActiveController(_controller);
+      ConfigureWindowChrome();
+      BuildPresetGrid();
+      WireWindowLifecycle();
+      _connections.Changed += OnConnectionsChanged;
+   }
 
+
+
+   /// <summary>Configures borderless always-on-top flyout chrome hidden from Alt-Tab switchers.</summary>
+   private void ConfigureWindowChrome()
+   {
       if(AppWindow.Presenter is OverlappedPresenter presenter)
       {
          presenter.IsAlwaysOnTop = true;
@@ -76,9 +88,14 @@ public sealed partial class TrayFlyoutWindow : Window
       {
          // Older Windows versions may not support hiding a window from switchers.
       }
+   }
 
-      BuildPresetGrid();
-      Activated += (_, args) =>
+
+
+   /// <summary>Wires deactivation hide and close interception so pending target changes always flush.</summary>
+   private void WireWindowLifecycle()
+   {
+      Activated += (sender, args) =>
       {
          // UI Automation on a private desktop deactivates the popup before delivering Invoke.
          // Only the interactive desktop has real outside clicks. Escape and navigation work on both.
@@ -97,7 +114,30 @@ public sealed partial class TrayFlyoutWindow : Window
             AppWindow.Hide();
          }
       };
+   }
+
+
+
+   /// <summary>Subscribes to the active controller and creates a coordinator scoped to its session.</summary>
+   private void BindActiveController(EmberMugController controller)
+   {
+      _controller = controller;
+      _coordinator.StateChanged -= OnCoordinatorStateChanged;
+      _coordinator.Dispose();
+      _coordinator = _controller.CreateTargetCoordinator();
+      _coordinator.StateChanged += OnCoordinatorStateChanged;
       _controller.PropertyChanged += OnControllerPropertyChanged;
+      _controller.DiscoveredMugs.CollectionChanged += OnDiscoveredMugsChanged;
+   }
+
+
+
+   /// <summary>Detaches event handlers from the previously active controller before switching sessions.</summary>
+   private void UnbindActiveController()
+   {
+      _controller.PropertyChanged -= OnControllerPropertyChanged;
+      _controller.DiscoveredMugs.CollectionChanged -= OnDiscoveredMugsChanged;
+      _coordinator.StateChanged -= OnCoordinatorStateChanged;
    }
 
 
@@ -122,8 +162,11 @@ public sealed partial class TrayFlyoutWindow : Window
          RectInt32 primary = DisplayArea.Primary.WorkArea;
          _anchor = new PointInt32(primary.X + primary.Width, primary.Y + primary.Height);
       }
+
       _workArea = DisplayArea.GetFromPoint(_anchor, DisplayAreaFallback.Nearest).WorkArea;
       _unitError = null;
+      _switchError = null;
+      _deviceSwitcherOpen = false;
       QuickError.Visibility = Visibility.Collapsed;
       RefreshView();
       double previousScale = this.DpiScale();
@@ -132,12 +175,15 @@ public sealed partial class TrayFlyoutWindow : Window
       {
          PositionPanel();
       }
+
       AppWindow.Show();
       Activate();
       if(TestDesktop.Requested is null)
       {
          _ = SetForegroundWindow(WindowNative.GetWindowHandle(this));
       }
+
+      _ = _connections.RefreshPairedDevicesAsync();
    }
 
 
@@ -169,7 +215,7 @@ public sealed partial class TrayFlyoutWindow : Window
 
 
 
-   /// <summary>Reflow for content changes such as a reconnect while the panel is visible.</summary>
+   /// <summary>Reflow for content changes such as expanding the device switcher or reconnecting while visible.</summary>
    private void Content_SizeChanged(object sender, SizeChangedEventArgs e)
    {
       if(AppWindow.IsVisible && !_closing)
@@ -186,12 +232,13 @@ public sealed partial class TrayFlyoutWindow : Window
 
 
 
-   /// <summary>Release the session when another mug is activated or the app exits.</summary>
+   /// <summary>Release subscriptions and close the window when the app exits.</summary>
    public void ForceClose()
    {
       _closing = true;
+      _connections.Changed -= OnConnectionsChanged;
+      UnbindActiveController();
       _coordinator.Dispose();
-      _controller.PropertyChanged -= OnControllerPropertyChanged;
       Close();
    }
 
@@ -213,6 +260,7 @@ public sealed partial class TrayFlyoutWindow : Window
          {
             QuickPresets.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
          }
+
          var temperature = new TextBlock { HorizontalAlignment = HorizontalAlignment.Center, FontSize = 12 };
          var label = new TextBlock
          {
@@ -240,12 +288,33 @@ public sealed partial class TrayFlyoutWindow : Window
 
 
 
+   /// <summary>Handles coordinator optimistic state updates outside session sync.</summary>
+   private void OnCoordinatorStateChanged(object? sender, EventArgs e)
+   {
+      if(!_syncingSession)
+      {
+         ScheduleRefresh();
+      }
+   }
+
+
+
+   /// <summary>Rebinds the flyout in place when another mug becomes active or the device list changes.</summary>
+   private void OnConnectionsChanged(object? sender, EventArgs e) => ScheduleRefresh();
+
+
+
+   /// <summary>Refreshes the device switcher when scanning or paired-device enumeration discovers mugs.</summary>
+   private void OnDiscoveredMugsChanged(object? sender, NotifyCollectionChangedEventArgs e) => ScheduleRefresh();
+
+
+
    /// <summary>Only touch visible controls and dispatch background BLE events to WinUI.</summary>
    private void OnControllerPropertyChanged(object? sender, PropertyChangedEventArgs e) => ScheduleRefresh();
 
 
 
-   /// <summary>Coalesces controller and coordinator updates onto one WinUI dispatcher frame.</summary>
+   /// <summary>Coalesces controller, connection, and coordinator updates onto one WinUI dispatcher frame.</summary>
    private void ScheduleRefresh()
    {
       if(Interlocked.Exchange(ref _pendingRefresh, 1) != 0)
@@ -258,6 +327,7 @@ public sealed partial class TrayFlyoutWindow : Window
          Interlocked.Exchange(ref _pendingRefresh, 0);
          if(!_closing)
          {
+            SyncActiveController();
             SyncSessionState();
             if(AppWindow.IsVisible)
             {
@@ -265,6 +335,22 @@ public sealed partial class TrayFlyoutWindow : Window
             }
          }
       });
+   }
+
+
+
+   /// <summary>Rebinds controller subscriptions in place if <see cref="MugConnections.Active"/> changed.</summary>
+   private void SyncActiveController()
+   {
+      if(ReferenceEquals(_controller, _connections.Active))
+      {
+         return;
+      }
+
+      UnbindActiveController();
+      _pendingUnit = null;
+      _unitError = null;
+      BindActiveController(_connections.Active);
    }
 
 
@@ -294,23 +380,40 @@ public sealed partial class TrayFlyoutWindow : Window
 
 
 
-   /// <summary>Keep connection, coaster, heating and target states distinct without dimming controls.</summary>
+   /// <summary>Keep connection, coaster, heating, device switcher, and target states distinct without dimming controls.</summary>
    private void RefreshView()
    {
+      SyncActiveController();
       SyncSessionState();
       bool connected = _controller.IsConnected;
       ConnectedControls.Visibility = Units.Visibility = ConnectedDot.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
       OfflineControls.Visibility = connected ? Visibility.Collapsed : Visibility.Visible;
       QuickMugName.Text = connected ? _controller.ConsistentMugName : AppIdentity.Info.DisplayName;
-      QuickConnection.Text = connected ? (_controller.IsSimulated ? "Demo mug" : "Connected") : _controller.ConnectionState.ToString();
+      QuickConnection.Text = _switchingAddress is not null
+         ? "Switching device..."
+         : connected
+            ? (_controller.IsSimulated ? "Demo mug" : "Connected")
+            : _controller.ConnectionState.ToString();
       PowerDetails.Visibility = connected && _controller.Battery is not null ? Visibility.Visible : Visibility.Collapsed;
+      RefreshDeviceSwitcher();
       if(!connected)
       {
-         QuickHint.Text = "Open Devices to choose a paired mug or pair a new one.";
-         QuickError.Visibility = Visibility.Collapsed;
+         QuickHint.Text = _connections.GetSwitchableDevices().Count > 0
+            ? "Select a mug above or open Devices to pair a new one."
+            : "Open Devices to choose a paired mug or pair a new one.";
+         QuickError.Visibility = string.IsNullOrEmpty(_switchError) ? Visibility.Collapsed : Visibility.Visible;
+         QuickError.Text = _switchError ?? "";
          return;
       }
 
+      RefreshConnectedTelemetry();
+   }
+
+
+
+   /// <summary>Refreshes temperature, heater, unit toggles, error banner, and preset buttons for a connected mug.</summary>
+   private void RefreshConnectedTelemetry()
+   {
       EmberTemperatureUnit effectiveUnit = _pendingUnit ?? _controller.TemperatureUnit;
       double? effectiveTarget = _coordinator.EffectiveTargetCelsius;
       string effectiveTargetDisplay = effectiveTarget is <= 0
@@ -337,10 +440,110 @@ public sealed partial class TrayFlyoutWindow : Window
       QuickCelsius.IsEnabled = QuickFahrenheit.IsEnabled = true;
       PresetHeading.Text = effectiveTarget is <= 0 ? "Resume heating with a preset" : "Presets";
 
-      string? errorText = _coordinator.LastError ?? _unitError;
+      string? errorText = _switchError ?? _coordinator.LastError ?? _unitError;
       QuickError.Text = errorText ?? "";
       QuickError.Visibility = string.IsNullOrEmpty(errorText) ? Visibility.Collapsed : Visibility.Visible;
       RefreshPresetButtons(effectiveUnit, effectiveTargetDisplay);
+   }
+
+
+
+   /// <summary>Updates the inline device switcher drawer without replacing focused items unnecessarily.</summary>
+   private void RefreshDeviceSwitcher()
+   {
+      DeviceSwitcherPanel.Visibility = _deviceSwitcherOpen ? Visibility.Visible : Visibility.Collapsed;
+      DeviceSwitchChevron.Glyph = _deviceSwitcherOpen ? "\uE70E" : "\uE70D";
+      if(!_deviceSwitcherOpen)
+      {
+         return;
+      }
+
+      QuickScanButton.Content = _controller.IsScanning ? "Stop scan" : "Scan";
+      QuickScanButton.IsEnabled = _switchingAddress is null;
+      QuickDisconnectButton.Visibility = _controller.IsConnected ? Visibility.Visible : Visibility.Collapsed;
+      QuickDisconnectButton.IsEnabled = _switchingAddress is null;
+
+      IReadOnlyList<MugSwitchOption> options = _connections.GetSwitchableDevices();
+      DeviceSwitchEmptyText.Visibility = options.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+      string signature = BuildDeviceListSignature(options);
+      if(string.Equals(signature, _deviceListSignature, StringComparison.Ordinal))
+      {
+         return;
+      }
+
+      _deviceListSignature = signature;
+      DeviceSwitcherList.Children.Clear();
+      for(int index = 0; index < options.Count; index++)
+      {
+         DeviceSwitcherList.Children.Add(CreateDeviceSwitchButton(options[index], index));
+      }
+   }
+
+
+
+   /// <summary>Creates one accessible device row button for the inline tray switcher.</summary>
+   private Button CreateDeviceSwitchButton(MugSwitchOption option, int index)
+   {
+      bool isSwitchingThis = _switchingAddress == option.BluetoothAddress;
+      var icon = new FontIcon
+      {
+         Glyph = option.IsActive ? "\uE73E" : "\uE702",
+         FontSize = 12,
+         VerticalAlignment = VerticalAlignment.Center,
+         Foreground = (Brush)Application.Current.Resources[option.IsActive
+            ? "AccentTextFillColorPrimaryBrush"
+            : "TextFillColorSecondaryBrush"],
+      };
+      var title = new TextBlock
+      {
+         Text = option.Name,
+         TextTrimming = TextTrimming.CharacterEllipsis,
+         Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
+      };
+      var subtitle = new TextBlock
+      {
+         Text = isSwitchingThis ? "Connecting..." : option.Detail,
+         TextTrimming = TextTrimming.CharacterEllipsis,
+         Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+         Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+      };
+      var textPanel = new StackPanel { Spacing = 1, Children = { title, subtitle } };
+      var row = new Grid { ColumnSpacing = 8 };
+      row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+      row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+      Grid.SetColumn(icon, 0);
+      Grid.SetColumn(textPanel, 1);
+      row.Children.Add(icon);
+      row.Children.Add(textPanel);
+
+      var button = new Button
+      {
+         HorizontalAlignment = HorizontalAlignment.Stretch,
+         HorizontalContentAlignment = HorizontalAlignment.Stretch,
+         Padding = new Thickness(8, 6, 8, 6),
+         IsEnabled = _switchingAddress is null,
+         Content = row,
+      };
+      if(option.IsActive)
+      {
+         button.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
+      }
+
+      AutomationProperties.SetAutomationId(button, string.Create(CultureInfo.InvariantCulture, $"QuickDevice{index}"));
+      AutomationProperties.SetName(button, $"{option.Name}, {option.Detail}");
+      MugSwitchOption captured = option;
+      button.Click += (_, _) => _ = SwitchToDeviceAsync(captured);
+      return button;
+   }
+
+
+
+   /// <summary>Builds a change-detection key for the inline switcher rows.</summary>
+   private string BuildDeviceListSignature(IReadOnlyList<MugSwitchOption> options)
+   {
+      return string.Create(
+         CultureInfo.InvariantCulture,
+         $"{_switchingAddress}|{string.Join("||", options.Select(item => $"{item.BluetoothAddress}:{item.Name}:{item.Detail}:{item.IsActive}"))}");
    }
 
 
@@ -357,12 +560,133 @@ public sealed partial class TrayFlyoutWindow : Window
          {
             button.Style = active ? (Style)Application.Current.Resources["AccentButtonStyle"] : null;
          }
+
          if(!string.Equals(temperature.Text, value, StringComparison.Ordinal))
          {
             temperature.Text = value;
             AutomationProperties.SetName(button, $"{preset.Name} {value}");
             ToolTipService.SetToolTip(button, $"{preset.Name} · {value}");
          }
+      }
+   }
+
+
+
+   /// <summary>Toggles the inline device switcher drawer and refreshes Windows-paired devices.</summary>
+   private void DeviceSwitchToggle_Click(object sender, RoutedEventArgs e)
+   {
+      if(_closing)
+      {
+         return;
+      }
+
+      _deviceSwitcherOpen = !_deviceSwitcherOpen;
+      _deviceListSignature = "";
+      _switchError = null;
+      RefreshView();
+      if(_deviceSwitcherOpen)
+      {
+         _ = _connections.RefreshPairedDevicesAsync();
+      }
+   }
+
+
+
+   /// <summary>Switches monitoring to the selected mug directly from the tray flyout.</summary>
+   private async Task SwitchToDeviceAsync(MugSwitchOption option)
+   {
+      if(_closing || _switchingAddress is not null)
+      {
+         return;
+      }
+
+      if(option.IsActive)
+      {
+         _deviceSwitcherOpen = false;
+         RefreshView();
+         return;
+      }
+
+      _switchingAddress = option.BluetoothAddress;
+      _switchError = null;
+      _deviceListSignature = "";
+      RefreshView();
+
+      try
+      {
+         await _coordinator.FlushAsync();
+         await _connections.ConnectAsync(option.BluetoothAddress);
+         SyncActiveController();
+         if(_controller.IsConnected && _controller.ConnectedAddress == option.BluetoothAddress)
+         {
+            _deviceSwitcherOpen = false;
+         }
+         else
+         {
+            _switchError = string.IsNullOrWhiteSpace(_controller.StatusMessage)
+               ? $"Could not connect to {option.Name}."
+               : _controller.StatusMessage;
+         }
+      }
+      catch(Exception ex)
+      {
+         _switchError = ex.Message;
+      }
+      finally
+      {
+         _switchingAddress = null;
+         _deviceListSignature = "";
+         if(!_closing)
+         {
+            RefreshView();
+         }
+      }
+   }
+
+
+
+   /// <summary>Starts or stops a Bluetooth LE scan directly from the tray device switcher.</summary>
+   private async void ScanDevices_Click(object sender, RoutedEventArgs e)
+   {
+      if(_closing || _switchingAddress is not null)
+      {
+         return;
+      }
+
+      _switchError = null;
+      if(_controller.IsScanning)
+      {
+         await _controller.StopScanAsync();
+      }
+      else
+      {
+         await _controller.StartScanAsync();
+      }
+
+      if(!_closing)
+      {
+         _deviceListSignature = "";
+         RefreshView();
+      }
+   }
+
+
+
+   /// <summary>Disconnects the active mug directly from the tray device switcher.</summary>
+   private async void Disconnect_Click(object sender, RoutedEventArgs e)
+   {
+      if(_closing || _switchingAddress is not null)
+      {
+         return;
+      }
+
+      await _coordinator.FlushAsync();
+      await _connections.DisconnectAsync();
+      _deviceSwitcherOpen = false;
+      _deviceListSignature = "";
+      if(!_closing)
+      {
+         RefreshView();
       }
    }
 
@@ -377,6 +701,7 @@ public sealed partial class TrayFlyoutWindow : Window
       }
 
       _unitError = null;
+      _switchError = null;
       _ = _coordinator.RequestTargetAsync(preset.TemperatureCelsius);
    }
 
@@ -394,6 +719,7 @@ public sealed partial class TrayFlyoutWindow : Window
       if(QuickHeater.IsOn != currentlyOn)
       {
          _unitError = null;
+         _switchError = null;
          double desired = QuickHeater.IsOn ? _controller.LastActiveTargetCelsius : 0;
          _ = _coordinator.RequestTargetAsync(desired);
       }
@@ -405,6 +731,7 @@ public sealed partial class TrayFlyoutWindow : Window
    private void Decrease_Click(object sender, RoutedEventArgs e)
    {
       _unitError = null;
+      _switchError = null;
       _ = _coordinator.Step(-1, _pendingUnit ?? _controller.TemperatureUnit);
    }
 
@@ -414,6 +741,7 @@ public sealed partial class TrayFlyoutWindow : Window
    private void Increase_Click(object sender, RoutedEventArgs e)
    {
       _unitError = null;
+      _switchError = null;
       _ = _coordinator.Step(1, _pendingUnit ?? _controller.TemperatureUnit);
    }
 
@@ -437,6 +765,7 @@ public sealed partial class TrayFlyoutWindow : Window
 
       _pendingUnit = unit;
       _unitError = null;
+      _switchError = null;
       RefreshView();
       _ = CommitPendingUnitAsync();
    }
@@ -492,12 +821,19 @@ public sealed partial class TrayFlyoutWindow : Window
 
 
 
-   /// <summary>Escape dismisses the panel after flushing any pending target adjustment.</summary>
+   /// <summary>Escape closes the device switcher first, or dismisses the panel after flushing pending changes.</summary>
    private void Flyout_KeyDown(object sender, KeyRoutedEventArgs e)
    {
       if(e.Key == VirtualKey.Escape)
       {
          e.Handled = true;
+         if(_deviceSwitcherOpen)
+         {
+            _deviceSwitcherOpen = false;
+            RefreshView();
+            return;
+         }
+
          _ = _coordinator.FlushAsync();
          AppWindow.Hide();
       }

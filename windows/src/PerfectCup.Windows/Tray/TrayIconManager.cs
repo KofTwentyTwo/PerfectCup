@@ -34,6 +34,8 @@ public sealed partial class TrayIconManager : IDisposable
 
    private const uint MfString = 0x00000000;
    private const uint MfGrayed = 0x00000001;
+   private const uint MfChecked = 0x00000008;
+   private const uint MfPopup = 0x00000010;
    private const uint MfSeparator = 0x00000800;
    private const uint TpmReturnCmd = 0x0100;
    private const uint TpmRightButton = 0x0002;
@@ -45,6 +47,9 @@ public sealed partial class TrayIconManager : IDisposable
    private const uint CmdHeaterOff = 1004;
    private const uint CmdToggleConnection = 1005;
    private const uint CmdExit = 1006;
+   private const uint CmdManageDevices = 1007;
+   private const uint CmdSwitchDeviceBase = 2000;
+   private const int MaxSwitchMenuItems = 20;
 
    private const int IconSize = 32;
 
@@ -107,8 +112,17 @@ public sealed partial class TrayIconManager : IDisposable
    /// <summary>Raised when the user selects Connect or Disconnect from the tray menu.</summary>
    public event EventHandler? ToggleConnectionRequested;
 
+   /// <summary>Raised when the user picks a mug from the Switch Device tray submenu.</summary>
+   public event EventHandler<DeviceSwitchRequestedEventArgs>? DeviceSwitchRequested;
+
+   /// <summary>Raised when the user selects Manage Devices from the Switch Device tray submenu.</summary>
+   public event EventHandler? ManageDevicesRequested;
+
    /// <summary>Raised when the user selects Exit from the tray menu.</summary>
    public event EventHandler? ExitRequested;
+
+   /// <summary>Callback supplying the current switchable mugs when building the right-click context menu.</summary>
+   public Func<IReadOnlyList<MugSwitchOption>>? SwitchableDevicesProvider { get; set; }
 
 
 
@@ -264,10 +278,12 @@ public sealed partial class TrayIconManager : IDisposable
 
       try
       {
-         AppendMenu(menu, MfString | MfGrayed, 0, _status.TooltipText);
+         IReadOnlyList<MugSwitchOption> switchable = (SwitchableDevicesProvider?.Invoke() ?? []).Take(MaxSwitchMenuItems).ToArray();
+         AppendMenu(menu, MfString | MfGrayed, 0, EscapeMenuText(_status.TooltipText));
          AppendMenu(menu, MfSeparator, 0, null);
          AppendMenu(menu, MfString, CmdQuickControls, "Quick Controls");
          AppendMenu(menu, MfString, CmdOpenMain, "Open PerfectCup");
+         AppendSwitchDeviceSubmenu(menu, switchable);
          AppendMenu(menu, MfSeparator, 0, null);
 
          if(_status.IsConnected)
@@ -289,33 +305,95 @@ public sealed partial class TrayIconManager : IDisposable
          uint selected = TrackPopupMenuEx(menu, TpmReturnCmd | TpmRightButton | TpmBottomAlign, cursor.X, cursor.Y, _hwnd, 0);
          PostMessage(_hwnd, 0, 0, 0);
 
-         switch(selected)
-         {
-            case CmdQuickControls:
-               QuickControlsRequested?.Invoke(this, EventArgs.Empty);
-               break;
-            case CmdOpenMain:
-               OpenMainWindowRequested?.Invoke(this, EventArgs.Empty);
-               break;
-            case CmdRefresh:
-               RefreshRequested?.Invoke(this, EventArgs.Empty);
-               break;
-            case CmdHeaterOff:
-               HeaterOffRequested?.Invoke(this, EventArgs.Empty);
-               break;
-            case CmdToggleConnection:
-               ToggleConnectionRequested?.Invoke(this, EventArgs.Empty);
-               break;
-            case CmdExit:
-               ExitRequested?.Invoke(this, EventArgs.Empty);
-               break;
-         }
+         DispatchContextMenuSelection(selected, switchable);
       }
       finally
       {
          DestroyMenu(menu);
       }
    }
+
+
+
+   /// <summary>Appends the Switch Device submenu listing connected, paired, and saved mugs.</summary>
+   private static void AppendSwitchDeviceSubmenu(nint parentMenu, IReadOnlyList<MugSwitchOption> devices)
+   {
+      nint submenu = CreatePopupMenu();
+      if(submenu == 0)
+      {
+         return;
+      }
+
+      if(devices.Count == 0)
+      {
+         AppendMenu(submenu, MfString | MfGrayed, 0, "No mugs found");
+      }
+      else
+      {
+         for(int index = 0; index < devices.Count; index++)
+         {
+            MugSwitchOption option = devices[index];
+            uint flags = MfString | (option.IsActive ? MfChecked : 0u);
+            string label = EscapeMenuText($"{option.Name} ({option.Detail})");
+            AppendMenu(submenu, flags, CmdSwitchDeviceBase + (uint)index, label);
+         }
+      }
+
+      AppendMenu(submenu, MfSeparator, 0, null);
+      AppendMenu(submenu, MfString, CmdManageDevices, "Manage Devices...");
+
+      if(!AppendMenu(parentMenu, MfPopup, (nuint)submenu, "Switch Device"))
+      {
+         DestroyMenu(submenu);
+      }
+   }
+
+
+
+   /// <summary>Routes a selected Win32 context menu command ID to the matching event.</summary>
+   private void DispatchContextMenuSelection(uint selected, IReadOnlyList<MugSwitchOption> switchable)
+   {
+      if(selected >= CmdSwitchDeviceBase && selected < CmdSwitchDeviceBase + (uint)switchable.Count)
+      {
+         MugSwitchOption chosen = switchable[(int)(selected - CmdSwitchDeviceBase)];
+         if(!chosen.IsActive)
+         {
+            DeviceSwitchRequested?.Invoke(this, new DeviceSwitchRequestedEventArgs(chosen.BluetoothAddress));
+         }
+
+         return;
+      }
+
+      switch(selected)
+      {
+         case CmdQuickControls:
+            QuickControlsRequested?.Invoke(this, EventArgs.Empty);
+            break;
+         case CmdOpenMain:
+            OpenMainWindowRequested?.Invoke(this, EventArgs.Empty);
+            break;
+         case CmdManageDevices:
+            ManageDevicesRequested?.Invoke(this, EventArgs.Empty);
+            break;
+         case CmdRefresh:
+            RefreshRequested?.Invoke(this, EventArgs.Empty);
+            break;
+         case CmdHeaterOff:
+            HeaterOffRequested?.Invoke(this, EventArgs.Empty);
+            break;
+         case CmdToggleConnection:
+            ToggleConnectionRequested?.Invoke(this, EventArgs.Empty);
+            break;
+         case CmdExit:
+            ExitRequested?.Invoke(this, EventArgs.Empty);
+            break;
+      }
+   }
+
+
+
+   /// <summary>Escapes ampersands so Win32 menus display literal mug names instead of accelerator underscores.</summary>
+   private static string EscapeMenuText(string text) => text.Replace("&", "&&", StringComparison.Ordinal);
 
 
 
@@ -672,7 +750,7 @@ public sealed partial class TrayIconManager : IDisposable
 
    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "AppendMenuW", SetLastError = true)]
    [return: MarshalAs(UnmanagedType.Bool)]
-   private static extern bool AppendMenu(nint hMenu, uint uFlags, uint uIdNewItem, string? lpNewItem);
+   private static extern bool AppendMenu(nint hMenu, uint uFlags, nuint uIdNewItem, string? lpNewItem);
 
    [DllImport("user32.dll", SetLastError = true)]
    private static extern uint TrackPopupMenuEx(nint hMenu, uint uFlags, int x, int y, nint hWnd, nint lptpm);

@@ -17,14 +17,27 @@
                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <Image Source="ms-appx:///Assets/Brand/app-icon.svg" Width="48" Height="48" AutomationProperties.AccessibilityView="Raw" />
-            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-               <TextBlock x:Name="QuickMugName" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-               <StackPanel Orientation="Horizontal" Spacing="6">
-                  <Ellipse x:Name="ConnectedDot" Fill="{ThemeResource SystemFillColorSuccessBrush}" Width="7" Height="7" />
-                  <TextBlock x:Name="QuickConnection" Style="{ThemeResource CaptionTextBlockStyle}"
-                     Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.LiveSetting="Polite" />
-               </StackPanel>
-            </StackPanel>
+            <Button x:Name="QuickDeviceSwitchButton" Grid.Column="1" Style="{ThemeResource SubtleButtonStyle}"
+               Padding="6,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+               VerticalAlignment="Center" Click="DeviceSwitchToggle_Click"
+               AutomationProperties.Name="Switch monitored device" ToolTipService.ToolTip="Switch monitored device">
+               <Grid ColumnSpacing="8">
+                  <Grid.ColumnDefinitions>
+                     <ColumnDefinition Width="*" />
+                     <ColumnDefinition Width="Auto" />
+                  </Grid.ColumnDefinitions>
+                  <StackPanel VerticalAlignment="Center" Spacing="2">
+                     <TextBlock x:Name="QuickMugName" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                     <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Ellipse x:Name="ConnectedDot" Fill="{ThemeResource SystemFillColorSuccessBrush}" Width="7" Height="7" />
+                        <TextBlock x:Name="QuickConnection" Style="{ThemeResource CaptionTextBlockStyle}"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.LiveSetting="Polite" />
+                     </StackPanel>
+                  </StackPanel>
+                  <FontIcon x:Name="DeviceSwitchChevron" Grid.Column="1" Glyph="&#xE70D;" FontSize="11"
+                     VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+               </Grid>
+            </Button>
             <StackPanel x:Name="PowerDetails" Grid.Column="2" VerticalAlignment="Center" Spacing="3">
                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="6">
                   <Grid Width="24" Height="12" VerticalAlignment="Center">
@@ -38,6 +51,38 @@
                <TextBlock x:Name="QuickCoaster" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </StackPanel>
          </Grid>
+
+         <Border x:Name="DeviceSwitcherPanel" Visibility="Collapsed" Margin="18,0,18,12" Padding="10"
+            CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+            <StackPanel Spacing="8">
+               <Grid ColumnSpacing="8">
+                  <Grid.ColumnDefinitions>
+                     <ColumnDefinition Width="*" />
+                     <ColumnDefinition Width="Auto" />
+                  </Grid.ColumnDefinitions>
+                  <TextBlock Text="Monitored device" Style="{ThemeResource CaptionTextBlockStyle}"
+                     Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                  <Button x:Name="QuickScanButton" Grid.Column="1" Content="Scan" Style="{ThemeResource SubtleButtonStyle}"
+                     Padding="8,3" Click="ScanDevices_Click" AutomationProperties.Name="Scan for devices" />
+               </Grid>
+               <TextBlock x:Name="DeviceSwitchEmptyText" Visibility="Collapsed"
+                  Text="No paired or nearby mugs found yet." Style="{ThemeResource CaptionTextBlockStyle}"
+                  Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+               <StackPanel x:Name="DeviceSwitcherList" Spacing="4" />
+               <Grid ColumnSpacing="8" Padding="0,6,0,0" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+                  <Grid.ColumnDefinitions>
+                     <ColumnDefinition Width="Auto" />
+                     <ColumnDefinition Width="*" />
+                  </Grid.ColumnDefinitions>
+                  <Button x:Name="QuickDisconnectButton" Content="Disconnect" Style="{ThemeResource SubtleButtonStyle}"
+                     Padding="8,4" Click="Disconnect_Click" AutomationProperties.Name="Disconnect active mug" />
+                  <Button x:Name="QuickManageDevicesButton" Grid.Column="1" Content="Manage devices"
+                     Style="{ThemeResource SubtleButtonStyle}" Padding="8,4" HorizontalAlignment="Right"
+                     Click="Devices_Click" AutomationProperties.Name="Manage devices" />
+               </Grid>
+            </StackPanel>
+         </Border>
 
          <StackPanel x:Name="ConnectedControls" Margin="18,0,18,18" Spacing="12">
             <Border CornerRadius="12" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"

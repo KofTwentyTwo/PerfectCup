@@ -232,6 +232,98 @@ public final class EmberMugController {
       )
    }
 
+   /// Ordered, deduplicated list of connected, discovered, and previously saved mugs for quick switching.
+   public var switchableDevices: [MugSwitchOption] {
+      var options: [MugSwitchOption] = []
+      var seen: Set<String> = []
+
+      if isConnected && !connectedDeviceId.isEmpty {
+         seen.insert(connectedDeviceId)
+         let status = isSimulated ? "Demo · Monitoring" : "Monitoring"
+         let detail = (liquidState != .empty && currentTempCelsius != nil)
+            ? "\(status) · \(currentTempDisplay)"
+            : status
+         options.append(MugSwitchOption(
+            id: connectedDeviceId,
+            name: consistentMugName,
+            detail: detail,
+            isActive: true,
+            isConnected: true,
+            isSimulated: isSimulated
+         ))
+      }
+
+      for mug in discoveredMugs where !mug.id.isEmpty && !seen.contains(mug.id) {
+         seen.insert(mug.id)
+         let remembered = settings.mugNames[mug.id]?.trimmingCharacters(in: .whitespacesAndNewlines)
+         let name: String
+         if let remembered, !remembered.isEmpty {
+            name = remembered
+         } else {
+            name = MugDashboardState.consistentMugName(mugName: "", discoveredName: mug.localName, modelInfo: mug.modelInfo)
+         }
+         let modelLabel = mug.modelInfo.model != .unknown && name.caseInsensitiveCompare(mug.modelInfo.displayName) != .orderedSame
+            ? mug.modelInfo.displayName
+            : nil
+         let detail: String
+         if isSimulated {
+            detail = modelLabel ?? "Demo"
+         } else if let modelLabel {
+            detail = "Nearby · \(modelLabel)"
+         } else {
+            detail = "Nearby"
+         }
+         options.append(MugSwitchOption(
+            id: mug.id,
+            name: name,
+            detail: detail,
+            isActive: false,
+            isConnected: false,
+            isSimulated: isSimulated
+         ))
+      }
+
+      let savedEntries = settings.mugNames
+         .filter { !$0.key.isEmpty && !seen.contains($0.key) }
+         .sorted { lhs, rhs in
+            if lhs.key == settings.lastDeviceId { return true }
+            if rhs.key == settings.lastDeviceId { return false }
+            return lhs.value.localizedCaseInsensitiveCompare(rhs.value) == .orderedAscending
+         }
+
+      for (deviceId, savedName) in savedEntries {
+         seen.insert(deviceId)
+         let trimmed = savedName.trimmingCharacters(in: .whitespacesAndNewlines)
+         let name = trimmed.isEmpty ? deviceId : trimmed
+         options.append(MugSwitchOption(
+            id: deviceId,
+            name: name,
+            detail: "Saved",
+            isActive: false,
+            isConnected: false,
+            isSimulated: false
+         ))
+      }
+
+      var counts: [String: Int] = [:]
+      for option in options {
+         counts[option.name.lowercased(), default: 0] += 1
+      }
+
+      return options.map { option in
+         guard (counts[option.name.lowercased()] ?? 0) > 1 else { return option }
+         let suffix = String(option.id.suffix(4))
+         return MugSwitchOption(
+            id: option.id,
+            name: "\(option.name) · \(suffix)",
+            detail: option.detail,
+            isActive: option.isActive,
+            isConnected: option.isConnected,
+            isSimulated: option.isSimulated
+         )
+      }
+   }
+
    // MARK: - Lifecycle & Transport Management
 
    public func switchTransport(to newTransport: any EmberBluetoothTransport) async {

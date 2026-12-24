@@ -414,4 +414,38 @@ struct EmberMugControllerTests {
       #expect(MugDashboardState.stepTargetCelsius(from: 63.0, steps: 5, unit: .fahrenheit) == TemperaturePreset.maxCelsius)
       #expect(MugDashboardState.stepTargetCelsius(from: 49.0, steps: -5, unit: .celsius) == TemperaturePreset.minCelsius)
    }
+
+   @MainActor
+   @Test("Switchable devices combine active, discovered, and saved mugs with duplicate disambiguation")
+   func switchableDevicesOrderingAndDisambiguation() async {
+      let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("pc-switch-\(UUID().uuidString)", isDirectory: true)
+      let settingsStore = AppSettingsStore(fileURL: tempDir.appendingPathComponent("settings.json"))
+      let enduranceStore = BatteryEnduranceStore(fileURL: tempDir.appendingPathComponent("endurance.json"))
+      let controller = EmberMugController(
+         transport: SimulatedEmberTransport(),
+         settingsStore: settingsStore,
+         enduranceStore: enduranceStore
+      )
+
+      controller.settings.lastDeviceId = "mug-saved-1111"
+      controller.settings.mugNames = [
+         "mug-saved-1111": "Desk Mug",
+         "mug-saved-2222": "Travel Mug"
+      ]
+
+      await controller.connectDemoMug()
+      let options = controller.switchableDevices
+      #expect(options.count == 3)
+      #expect(options[0].isActive == true)
+      #expect(options[0].isConnected == true)
+      #expect(options[0].name.hasPrefix("Desk Mug · "))
+      #expect(options[0].detail.hasPrefix("Demo · Monitoring"))
+      #expect(options[1].id == "mug-saved-1111")
+      #expect(options[1].name == "Desk Mug · 1111")
+      #expect(options[1].detail == "Saved")
+      #expect(options[2].id == "mug-saved-2222")
+      #expect(options[2].name == "Travel Mug")
+      #expect(options[2].detail == "Saved")
+      try? FileManager.default.removeItem(at: tempDir)
+   }
 }

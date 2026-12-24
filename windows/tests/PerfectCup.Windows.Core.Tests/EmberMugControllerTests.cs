@@ -637,6 +637,94 @@ public sealed class EmberMugControllerTests : IDisposable
 
 
 
+   /// <summary>Device switcher combines active, background connected, paired/nearby, and saved mugs with duplicate disambiguation.</summary>
+   [Fact]
+   public async Task SwitchableDevices_OrdersConnectedPairedSavedAndDisambiguatesDuplicates()
+   {
+      var settings = new AppSettings
+      {
+         ConnectMultipleMugs = true,
+         LastDeviceAddress = 0xAA0000000004UL,
+         MugNames = new Dictionary<ulong, string>
+         {
+            [0] = "Ignored",
+            [0xAA0000000001UL] = "Office Mug",
+            [0xAA0000000002UL] = "Office Mug",
+            [0xAA0000000003UL] = "Travel Mug",
+            [0xAA0000000004UL] = "Saved Mug",
+            [0xAA0000000005UL] = "   ",
+         },
+      };
+
+      StubTransport primaryRadio = CreatePopulatedStubTransport();
+      StubTransport secondaryRadio = new();
+      secondaryRadio.Characteristics[EmberUuids.MugName] = "Office Mug"u8.ToArray();
+      secondaryRadio.Characteristics[EmberUuids.LiquidState] = [(byte)EmberLiquidState.Empty];
+
+      var mugModel = new EmberModelInfo(EmberDeviceModel.Mug2FourteenOz, EmberDeviceColour.Black);
+      primaryRadio.Paired =
+      [
+         new DiscoveredMug(0xAA0000000003UL, "Ember Ceramic Mug", -55, true, mugModel, [], null, "", DateTimeOffset.UtcNow),
+         new DiscoveredMug(0xAA0000000006UL, "Guest Mug", -65, false, EmberModelInfo.Unknown, [], null, "", DateTimeOffset.UtcNow),
+      ];
+
+      await using var mugs = new MugConnections(
+         CreateController(primaryRadio, settings),
+         settings,
+         () => CreateController(secondaryRadio, settings));
+
+      int changeCount = 0;
+      mugs.Changed += (_, _) => changeCount++;
+      await mugs.ConnectAsync(0xAA0000000001UL);
+      await mugs.Active.SetMugNameAsync("Office Mug");
+      await mugs.ConnectAsync(0xAA0000000002UL);
+      await mugs.ConnectAsync(0xAA0000000001UL);
+      int beforeRefresh = changeCount;
+      primaryRadio.Paired = [.. primaryRadio.Paired, new DiscoveredMug(0xAA0000000007UL, "Desk Cup", -50, true, EmberModelInfo.Unknown, [], null, "", DateTimeOffset.UtcNow)];
+      await mugs.RefreshPairedDevicesAsync();
+      Assert.True(changeCount > beforeRefresh);
+      await mugs.RefreshPairedDevicesAsync();
+
+      mugs.Active.DiscoveredMugs.Add(new DiscoveredMug(0, "Invalid", -80, false, EmberModelInfo.Unknown, [], null, "", DateTimeOffset.UtcNow));
+      mugs.Active.DiscoveredMugs.Add(new DiscoveredMug(0xAA0000000006UL, "Guest Mug", -65, false, EmberModelInfo.Unknown, [], null, "", DateTimeOffset.UtcNow));
+
+      IReadOnlyList<MugSwitchOption> options = mugs.GetSwitchableDevices();
+      Assert.Equal(7, options.Count);
+      Assert.Equal(("Office Mug · 00:01", true, true), (options[0].Name, options[0].IsActive, options[0].IsConnected));
+      Assert.StartsWith("Monitoring · ", options[0].Detail, StringComparison.Ordinal);
+      Assert.Equal(("Office Mug · 00:02", "Connected", false, true), (options[1].Name, options[1].Detail, options[1].IsActive, options[1].IsConnected));
+      Assert.Equal(("Travel Mug", "Paired · Ember Mug 2 (14oz)"), (options[2].Name, options[2].Detail));
+      Assert.Equal(("Desk Cup", "Paired"), (options[3].Name, options[3].Detail));
+      Assert.Equal(("Guest Mug", "Nearby"), (options[4].Name, options[4].Detail));
+      Assert.Equal(("Saved Mug", "Saved"), (options[5].Name, options[5].Detail));
+      Assert.Equal(("AA:00:00:00:00:05", "Saved"), (options[6].Name, options[6].Detail));
+   }
+
+
+
+   /// <summary>Simulated demo mode surfaces only the active demo mug without mixing in physical saved addresses.</summary>
+   [Fact]
+   public async Task SwitchableDevices_SimulatedModeShowsDemoOnly()
+   {
+      var settings = new AppSettings
+      {
+         MugNames = new Dictionary<ulong, string> { [0xAA0000000009UL] = "Physical Mug" },
+      };
+      await using var mugs = new MugConnections(
+         CreateController(new SimulatedEmberTransport(), settings),
+         settings,
+         () => throw new InvalidOperationException());
+      await mugs.ConnectAsync(SimulatedEmberTransport.DefaultAddress);
+
+      MugSwitchOption demo = Assert.Single(mugs.GetSwitchableDevices());
+      Assert.True(demo.IsActive);
+      Assert.True(demo.IsConnected);
+      Assert.True(demo.IsSimulated);
+      Assert.StartsWith("Demo · Monitoring", demo.Detail, StringComparison.Ordinal);
+   }
+
+
+
    /// <summary>Minimal in-memory transport for testing arbitrary characteristics and notifications.</summary>
    private sealed class StubTransport : IEmberBluetoothTransport
    {

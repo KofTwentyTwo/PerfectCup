@@ -4,6 +4,7 @@
  */
 
 using PerfectCup.Windows.Core.Bluetooth;
+using PerfectCup.Windows.Core.Ember;
 
 
 namespace PerfectCup.Windows.Core.Mug;
@@ -32,6 +33,138 @@ public sealed class MugConnections(EmberMugController initial, AppSettings setti
 
    /// <summary>Live sessions in display order.</summary>
    public IEnumerable<EmberMugController> Connected => _others.Prepend(Active).Where(session => session.IsConnected);
+
+
+
+   /// <summary>Builds the deduplicated list of connected, paired, discovered, and remembered mugs for quick tray switching.</summary>
+   public IReadOnlyList<MugSwitchOption> GetSwitchableDevices()
+   {
+      var options = new List<MugSwitchOption>();
+      var seen = new HashSet<ulong>();
+
+      foreach(EmberMugController session in Connected.Where(item => item.ConnectedAddress != 0 && seen.Add(item.ConnectedAddress)))
+      {
+         options.Add(BuildConnectedOption(session));
+      }
+
+      foreach(DiscoveredMug mug in Active.DiscoveredMugs)
+      {
+         if(mug.BluetoothAddress == 0 || !seen.Add(mug.BluetoothAddress))
+         {
+            continue;
+         }
+
+         options.Add(BuildDiscoveredOption(mug));
+      }
+
+      if(!Active.IsSimulated)
+      {
+         foreach(KeyValuePair<ulong, string> saved in settings.MugNames
+            .OrderByDescending(entry => entry.Key == settings.LastDeviceAddress)
+            .ThenBy(entry => string.IsNullOrWhiteSpace(entry.Value))
+            .ThenBy(entry => entry.Value.Trim(), StringComparer.OrdinalIgnoreCase))
+         {
+            if(saved.Key == 0 || !seen.Add(saved.Key))
+            {
+               continue;
+            }
+
+            string name = string.IsNullOrWhiteSpace(saved.Value)
+               ? EmberProtocolCodec.FormatBluetoothAddress(saved.Key)
+               : saved.Value.Trim();
+            options.Add(new MugSwitchOption(saved.Key, name, "Saved", IsActive: false, IsConnected: false, IsSimulated: false));
+         }
+      }
+
+      return DisambiguateNames(options);
+   }
+
+
+
+   /// <summary>Queries Windows-paired mugs into the active session so the tray switcher stays fresh without starting a BLE scan.</summary>
+   public async Task RefreshPairedDevicesAsync(CancellationToken cancellationToken = default)
+   {
+      int before = Active.DiscoveredMugs.Count;
+      _ = await Active.LoadPairedDevicesAsync(cancellationToken);
+      if(Active.DiscoveredMugs.Count != before)
+      {
+         Changed?.Invoke(this, EventArgs.Empty);
+      }
+   }
+
+
+
+   /// <summary>Formats a live connected session row for the device switcher.</summary>
+   private MugSwitchOption BuildConnectedOption(EmberMugController session)
+   {
+      bool isActive = session == Active;
+      string status = isActive
+         ? (session.IsSimulated ? "Demo · Monitoring" : "Monitoring")
+         : "Connected";
+      string detail = !session.TrayStatus.IsEmpty && session.CurrentTempCelsius is not null
+         ? $"{status} · {session.CurrentTempDisplay}"
+         : status;
+      return new MugSwitchOption(
+         session.ConnectedAddress,
+         session.ConsistentMugName,
+         detail,
+         IsActive: isActive,
+         IsConnected: true,
+         IsSimulated: session.IsSimulated);
+   }
+
+
+
+   /// <summary>Formats a paired or nearby discovered mug row for the device switcher.</summary>
+   private MugSwitchOption BuildDiscoveredOption(DiscoveredMug mug)
+   {
+      string? remembered = settings.MugNames.TryGetValue(mug.BluetoothAddress, out string? savedName)
+         && !string.IsNullOrWhiteSpace(savedName)
+         ? savedName.Trim()
+         : null;
+      string name = remembered ?? MugDashboardState.ConsistentMugName("", mug.LocalName, mug.ModelInfo);
+      string state = mug.IsPaired ? "Paired" : "Nearby";
+      string detail = mug.ModelInfo.Model != EmberDeviceModel.Unknown
+         && !string.Equals(name, mug.ModelInfo.DisplayName, StringComparison.OrdinalIgnoreCase)
+         ? $"{state} · {mug.ModelInfo.DisplayName}"
+         : state;
+      return new MugSwitchOption(
+         mug.BluetoothAddress,
+         name,
+         detail,
+         IsActive: false,
+         IsConnected: false,
+         IsSimulated: Active.IsSimulated);
+   }
+
+
+
+   /// <summary>Appends the trailing Bluetooth address suffix when multiple mugs share the same display name.</summary>
+   private static List<MugSwitchOption> DisambiguateNames(List<MugSwitchOption> options)
+   {
+      var duplicateNames = options
+         .GroupBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
+         .Where(group => group.Count() > 1)
+         .Select(group => group.Key)
+         .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+      if(duplicateNames.Count == 0)
+      {
+         return options;
+      }
+
+      for(int index = 0; index < options.Count; index++)
+      {
+         MugSwitchOption item = options[index];
+         if(duplicateNames.Contains(item.Name))
+         {
+            string addressText = EmberProtocolCodec.FormatBluetoothAddress(item.BluetoothAddress);
+            options[index] = item with { Name = $"{item.Name} · {addressText[^5..]}" };
+         }
+      }
+
+      return options;
+   }
 
 
 

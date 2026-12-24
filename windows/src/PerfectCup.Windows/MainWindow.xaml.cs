@@ -120,7 +120,7 @@ public sealed partial class MainWindow : Window, IDisposable
       if(_trayFlyout is null)
       {
          _trayFlyout = new TrayFlyoutWindow(
-            _controller,
+            _connections,
             () => ShowPage(NavHomeItem),
             () => ShowPage(NavSettingsItem),
             () => ShowPage(NavDevicesItem));
@@ -159,8 +159,11 @@ public sealed partial class MainWindow : Window, IDisposable
    /// <summary>Connects system tray commands, controller change events, polling timer, and close behavior.</summary>
    private void WireTrayAndLifecycle()
    {
+      _trayIcon.SwitchableDevicesProvider = _connections.GetSwitchableDevices;
       _trayIcon.QuickControlsRequested += (_, _) => DispatcherQueue.TryEnqueue(() => GetOrCreateTrayFlyout().ToggleNearCursor());
       _trayIcon.OpenMainWindowRequested += (_, _) => DispatcherQueue.TryEnqueue(ShowAndFocusMainWindow);
+      _trayIcon.ManageDevicesRequested += (_, _) => DispatcherQueue.TryEnqueue(() => ShowPage(NavDevicesItem));
+      _trayIcon.DeviceSwitchRequested += (_, args) => DispatcherQueue.TryEnqueue(() => _ = _connections.ConnectAsync(args.BluetoothAddress));
       _trayIcon.RefreshRequested += (_, _) => DispatcherQueue.TryEnqueue(() => _ = _controller.RefreshAllCharacteristicsAsync());
       _trayIcon.HeaterOffRequested += (_, _) => DispatcherQueue.TryEnqueue(() => _ = _controller.SetTargetTemperatureCelsiusAsync(0));
       _trayIcon.ToggleConnectionRequested += (_, _) => DispatcherQueue.TryEnqueue(() => _ = HandleTrayToggleConnectionAsync());
@@ -254,8 +257,6 @@ public sealed partial class MainWindow : Window, IDisposable
    {
       if(_controller != _connections.Active)
       {
-         _trayFlyout?.ForceClose();
-         _trayFlyout = null;
          _controller.PropertyChanged -= OnControllerPropertyChanged;
          _controller = _connections.Active;
          _controller.PropertyChanged += OnControllerPropertyChanged;

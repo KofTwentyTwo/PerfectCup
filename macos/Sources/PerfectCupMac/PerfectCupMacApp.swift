@@ -82,7 +82,7 @@ struct PerfectCupMacApp: App {
 
    var body: some Scene {
       MenuBarExtra {
-         MenuBarPopoverView(controller: controller)
+         MenuBarPopoverView(controller: controller, makeLiveTransport: { CoreBluetoothEmberTransport() })
       } label: {
          HStack(spacing: 4) {
             Image(systemName: MacMenuBarPresentation.symbolName(

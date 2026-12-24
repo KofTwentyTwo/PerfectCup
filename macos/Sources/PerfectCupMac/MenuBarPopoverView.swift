@@ -8,8 +8,11 @@ import SwiftUI
 
 struct MenuBarPopoverView: View {
    @Bindable var controller: EmberMugController
+   let makeLiveTransport: @MainActor () -> any EmberBluetoothTransport
    @Environment(\.openWindow) private var openWindow
    @State private var coordinator: TargetAdjustmentCoordinator?
+   @State private var showDeviceSwitcher = false
+   @State private var switchingDeviceId: String?
 
    private var effectiveTargetCelsius: Double? {
       coordinator?.effectiveTargetCelsius ?? controller.targetTempCelsius
@@ -26,15 +29,41 @@ struct MenuBarPopoverView: View {
 
    var body: some View {
       VStack(alignment: .leading, spacing: 12) {
-         HStack {
-            VStack(alignment: .leading, spacing: 2) {
-               Text(controller.isConnected ? controller.consistentMugName : "PerfectCup")
-                  .font(.headline)
-               Text(controller.isConnected ? controller.heaterStatusDisplay : "Disconnected")
-                  .font(.caption)
-                  .foregroundStyle(.secondary)
+         HStack(spacing: 8) {
+            Button {
+               showDeviceSwitcher.toggle()
+               if showDeviceSwitcher {
+                  Task { await controller.loadKnownDevices() }
+               }
+            } label: {
+               HStack(spacing: 6) {
+                  VStack(alignment: .leading, spacing: 2) {
+                     Text(controller.isConnected ? controller.consistentMugName : "PerfectCup")
+                        .font(.headline)
+                        .lineLimit(1)
+                     Text(switchingDeviceId != nil
+                        ? "Switching device..."
+                        : (controller.isConnected ? controller.heaterStatusDisplay : "Disconnected"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                  }
+                  Spacer(minLength: 4)
+                  Image(systemName: showDeviceSwitcher ? "chevron.up" : "chevron.up.chevron.down")
+                     .font(.caption2.weight(.semibold))
+                     .foregroundStyle(.secondary)
+               }
+               .padding(.horizontal, 6)
+               .padding(.vertical, 4)
+               .background(
+                  RoundedRectangle(cornerRadius: 6, style: .continuous)
+                     .fill(showDeviceSwitcher ? Color.secondary.opacity(0.14) : Color.clear)
+               )
             }
-            Spacer()
+            .buttonStyle(.plain)
+            .accessibilityLabel("Switch monitored device")
+            .help("Switch monitored device")
+
             if let battery = controller.battery {
                HStack(spacing: 4) {
                   Image(systemName: battery.onChargingBase ? "battery.100percent.bolt" : "battery.75percent")
@@ -43,6 +72,10 @@ struct MenuBarPopoverView: View {
                }
                .foregroundStyle(.secondary)
             }
+         }
+
+         if showDeviceSwitcher {
+            deviceSwitcherCard
          }
 
          if controller.isConnected {
@@ -133,7 +166,12 @@ struct MenuBarPopoverView: View {
          } else {
             VStack(spacing: 8) {
                Button {
-                  Task { await controller.startScan() }
+                  Task {
+                     if controller.isSimulated {
+                        await controller.switchTransport(to: makeLiveTransport())
+                     }
+                     await controller.startScan()
+                  }
                } label: {
                   Label(controller.isScanning ? "Scanning..." : "Scan for Ember Mug", systemImage: "antenna.radiowaves.left.and.right")
                      .frame(maxWidth: .infinity)
@@ -142,21 +180,28 @@ struct MenuBarPopoverView: View {
                .tint(PerfectCupTheme.brandStart)
                .disabled(controller.isScanning)
 
-               if !controller.discoveredMugs.isEmpty {
-                  ForEach(controller.discoveredMugs.prefix(3)) { mug in
+               let quickDevices = controller.switchableDevices
+               if !quickDevices.isEmpty {
+                  ForEach(quickDevices.prefix(4)) { option in
                      Button {
-                        Task { await controller.connect(deviceId: mug.id) }
+                        Task { await switchToDevice(option) }
                      } label: {
                         HStack {
-                           Text(mug.localName)
-                              .lineLimit(1)
+                           VStack(alignment: .leading, spacing: 1) {
+                              Text(option.name)
+                                 .lineLimit(1)
+                              Text(option.detail)
+                                 .font(.caption2)
+                                 .foregroundStyle(.secondary)
+                           }
                            Spacer()
-                           Text("Connect")
+                           Text(switchingDeviceId == option.id ? "Connecting..." : "Connect")
                               .font(.caption)
                               .foregroundStyle(.secondary)
                         }
                      }
                      .buttonStyle(.bordered)
+                     .disabled(switchingDeviceId != nil)
                   }
                }
 
@@ -186,7 +231,10 @@ struct MenuBarPopoverView: View {
          }
       }
       .padding(14)
-      .frame(width: 280)
+      .frame(width: 292)
+      .task {
+         await controller.loadKnownDevices()
+      }
       .onAppear { syncSession() }
       .onChange(of: controller.connectionGeneration) { _, _ in syncSession() }
       .onChange(of: controller.isConnected) { _, _ in syncSession() }
@@ -201,6 +249,123 @@ struct MenuBarPopoverView: View {
          if let active = coordinator {
             Task { _ = await active.flush() }
          }
+      }
+   }
+
+   private var deviceSwitcherCard: some View {
+      VStack(alignment: .leading, spacing: 8) {
+         HStack {
+            Text("Monitored Device")
+               .font(.caption.weight(.semibold))
+               .foregroundStyle(.secondary)
+            Spacer()
+            Button(controller.isScanning ? "Stop Scan" : "Scan") {
+               Task {
+                  if controller.isScanning {
+                     await controller.stopScan()
+                  } else {
+                     if controller.isSimulated {
+                        await controller.switchTransport(to: makeLiveTransport())
+                     }
+                     await controller.startScan()
+                  }
+               }
+            }
+            .buttonStyle(.link)
+            .font(.caption)
+            .disabled(switchingDeviceId != nil)
+         }
+
+         let devices = controller.switchableDevices
+         if devices.isEmpty {
+            Text("No nearby or saved mugs yet. Tap Scan to find an Ember mug.")
+               .font(.caption2)
+               .foregroundStyle(.secondary)
+               .fixedSize(horizontal: false, vertical: true)
+         } else {
+            VStack(spacing: 4) {
+               ForEach(devices) { option in
+                  Button {
+                     Task { await switchToDevice(option) }
+                  } label: {
+                     HStack(spacing: 8) {
+                        Image(systemName: option.isActive ? "checkmark.circle.fill" : "mug")
+                           .font(.caption)
+                           .foregroundStyle(option.isActive ? PerfectCupTheme.brandStart : .secondary)
+                        VStack(alignment: .leading, spacing: 1) {
+                           Text(option.name)
+                              .font(.caption.weight(.semibold))
+                              .lineLimit(1)
+                           Text(switchingDeviceId == option.id ? "Connecting..." : option.detail)
+                              .font(.caption2)
+                              .foregroundStyle(.secondary)
+                              .lineLimit(1)
+                        }
+                        Spacer()
+                     }
+                     .padding(.vertical, 3)
+                  }
+                  .buttonStyle(.bordered)
+                  .disabled(switchingDeviceId != nil)
+               }
+            }
+         }
+
+         HStack(spacing: 8) {
+            if controller.isConnected {
+               Button("Disconnect", role: .destructive) {
+                  Task {
+                     if let active = coordinator {
+                        _ = await active.flush()
+                     }
+                     await controller.disconnect()
+                     showDeviceSwitcher = false
+                  }
+               }
+               .buttonStyle(.link)
+               .font(.caption)
+               .disabled(switchingDeviceId != nil)
+            }
+            Spacer()
+            if !controller.isSimulated {
+               Button("Demo Mug") {
+                  Task {
+                     if let active = coordinator {
+                        _ = await active.flush()
+                     }
+                     await controller.connectDemoMug()
+                     showDeviceSwitcher = false
+                  }
+               }
+               .buttonStyle(.link)
+               .font(.caption)
+               .disabled(switchingDeviceId != nil)
+            }
+         }
+      }
+      .padding(10)
+      .background(
+         RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(Color.secondary.opacity(0.08))
+      )
+   }
+
+   private func switchToDevice(_ option: MugSwitchOption) async {
+      if option.isActive {
+         showDeviceSwitcher = false
+         return
+      }
+      switchingDeviceId = option.id
+      defer { switchingDeviceId = nil }
+      if let active = coordinator {
+         _ = await active.flush()
+      }
+      if controller.isSimulated && !option.isSimulated {
+         await controller.switchTransport(to: makeLiveTransport())
+      }
+      await controller.connect(deviceId: option.id)
+      if controller.isConnected && controller.connectedDeviceId == option.id {
+         showDeviceSwitcher = false
       }
    }
 

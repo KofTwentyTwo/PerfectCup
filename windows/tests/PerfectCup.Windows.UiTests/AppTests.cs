@@ -176,6 +176,12 @@ public class AppTests
       session.Capture("tray-off", window);
       session.ClickElement("QuickHeater");
       session.WaitFor(() => string.Equals(target.Name, "60.0°C", StringComparison.Ordinal) ? target : null, "last target restored");
+      session.ClickElement("QuickDeviceSwitchButton");
+      AutomationElement activeDevice = session.WaitForElement("QuickDevice0");
+      Assert.Contains("Desk Mug", activeDevice.Name, StringComparison.Ordinal);
+      session.Capture("tray-switcher", window);
+      session.ClickElement("QuickDevice0");
+      session.WaitForElementGone("QuickDevice0");
       session.ClickElement("QuickSettings");
       session.WaitForElement("BatteryMenu");
       session.WaitForElementGone("QuickTarget");
